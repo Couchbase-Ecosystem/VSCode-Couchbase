@@ -1,5 +1,20 @@
 # Change Log
 
+## [v3.2.0]
+- Add client certificate login for connections (PEM certificate and key, with an optional CA to verify the cluster)
+- Support certificate login in Data Import, Data Export and the MongoDB and DynamoDB migrations
+- Show that the Hugging Face migration and Couchbase Shell are not available yet with certificate login
+- Remove Capella iQ; Couchbase Assistant is unchanged
+- Clear the login and chat history Capella iQ saved
+- Fix the order of PARTITION BY and WHERE in index definitions
+- Add unit tests and run them in CI
+
+## [v3.1.0]
+- Load collections 10 at a time with "Load more"
+- Search collections in a scope
+- Favorite collections; favorites are listed first
+- Load collection schemas only when needed, for faster connections to clusters with many collections
+
 ## [v2.1.0]
 - Add FTS workbench support inside extension
 - Add FTS workbench json validation
