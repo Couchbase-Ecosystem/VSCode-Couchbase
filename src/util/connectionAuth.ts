@@ -46,18 +46,35 @@ export const getRestAuth = (connection: IConnection, password?: string): { heade
     };
 };
 
-/** The username a client certificate maps to, read from its subject CN. */
-export const getCertificateUsername = (certificatePath: string): string => {
+/** Whether a certificate connection points at different certificate, key or CA files than a saved one. */
+export const usesDifferentCertificateFiles = (saved: IConnection, incoming: IConnection): boolean =>
+    saved.certificatePath !== incoming.certificatePath
+    || saved.keyPath !== incoming.keyPath
+    || (saved.caPath || undefined) !== (incoming.caPath || undefined);
+
+/**
+ * A readable name for a client certificate, used to label the connection and tell connections apart:
+ * its subject CN, else its first subject alternative name (Couchbase can map users from SAN email, URI or DNS),
+ * else a short fingerprint. The cluster itself decides which user the certificate logs in as.
+ */
+export const getCertificateName = (certificatePath: string): string => {
     const certificate = new X509Certificate(fs.readFileSync(certificatePath));
     const commonName = certificate.subject.split("\n").find((part) => part.startsWith("CN="));
-    if (!commonName) {
-        throw new Error("The certificate has no CN (common name) to use as the username");
+    if (commonName && commonName.length > "CN=".length) {
+        return commonName.substring("CN=".length);
     }
-    return commonName.substring("CN=".length);
+    // e.g. "email:dev@example.com, URI:spiffe://example/dev" -> "dev@example.com"
+    const firstAltName = certificate.subjectAltName?.split(",")[0]?.trim();
+    const altNameValue = firstAltName?.substring(firstAltName.indexOf(":") + 1);
+    if (altNameValue) {
+        return altNameValue;
+    }
+    return `certificate ${certificate.fingerprint256.replace(/:/g, "").substring(0, 12).toLowerCase()}`;
 };
 
-// Characters a terminal would expand or break on inside a double-quoted argument
-const UNSAFE_PATH_CHARACTERS = /[$`"\r\n]/;
+// Characters a terminal would expand or break on inside a double-quoted argument:
+// $ and ` (bash, zsh, PowerShell), ! (bash/zsh history), % (cmd.exe variables), " and line breaks
+const UNSAFE_PATH_CHARACTERS = /[$`"!%\r\n]/;
 
 /**
  * Checks the files of a certificate connection before connecting, so the user gets a clear
@@ -69,7 +86,7 @@ export const validateCertificateFiles = (certificatePath?: string, keyPath?: str
     }
     for (const [label, file] of [["Client certificate", certificatePath], ["Private key", keyPath], ["CA certificate", caPath]] as const) {
         if (file && UNSAFE_PATH_CHARACTERS.test(file)) {
-            return `${label} path can't contain $, \`, " or line breaks; move or rename the file`;
+            return `${label} path can't contain $, \`, ", !, % or line breaks; move or rename the file`;
         }
     }
     for (const [label, file] of [["Client certificate", certificatePath], ["Private key", keyPath], ["CA certificate", caPath]] as const) {
@@ -78,7 +95,7 @@ export const validateCertificateFiles = (certificatePath?: string, keyPath?: str
         }
     }
     try {
-        getCertificateUsername(certificatePath);
+        getCertificateName(certificatePath);
     } catch (err) {
         return `Could not read the client certificate: ${err instanceof Error ? err.message : err}`;
     }
@@ -97,7 +114,7 @@ export const validateCertificateFiles = (certificatePath?: string, keyPath?: str
     return undefined;
 };
 
-// Paths are checked by validateCertificateFiles before a connection is used, so they contain no $, `, " or line breaks
+// Paths are checked by validateCertificateFiles before a connection is used, so they contain no $, `, ", !, % or line breaks
 const quoteArgument = (value: string): string => `"${value}"`;
 
 /**

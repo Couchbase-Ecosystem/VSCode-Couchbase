@@ -4,10 +4,11 @@ import * as path from "path";
 import { IConnection } from "../types/IConnection";
 import {
     getCliCertificateArgs,
-    getCertificateUsername,
+    getCertificateName,
     getConnectOptions,
     getRestAuth,
     isCertificateAuth,
+    usesDifferentCertificateFiles,
     validateCertificateFiles,
 } from "./connectionAuth";
 
@@ -100,15 +101,41 @@ describe("getRestAuth", () => {
     });
 });
 
-describe("getCertificateUsername", () => {
-    it("reads the username from the certificate's CN", () => {
-        expect(getCertificateUsername(certificatePath)).toBe("vscode-cert-user");
+describe("getCertificateName", () => {
+    it("uses the certificate's CN", () => {
+        expect(getCertificateName(certificatePath)).toBe("vscode-cert-user");
+    });
+
+    it("uses the first subject alternative name when there is no CN", () => {
+        expect(getCertificateName(fixture("san-only-cert.pem"))).toBe("dev@example.com");
+    });
+
+    it("uses a short fingerprint when there is neither a CN nor a SAN", () => {
+        expect(getCertificateName(fixture("no-name-cert.pem"))).toMatch(/^certificate [0-9a-f]{12}$/);
+    });
+});
+
+describe("usesDifferentCertificateFiles", () => {
+    it("is false for the same files", () => {
+        expect(usesDifferentCertificateFiles(certificateConnection, { ...certificateConnection })).toBe(false);
+        expect(usesDifferentCertificateFiles({ ...certificateConnection, caPath: "" }, { ...certificateConnection, caPath: undefined })).toBe(false);
+    });
+
+    it("is true when the certificate, key or CA file changed", () => {
+        expect(usesDifferentCertificateFiles(certificateConnection, { ...certificateConnection, certificatePath: "/new/client.pem" })).toBe(true);
+        expect(usesDifferentCertificateFiles(certificateConnection, { ...certificateConnection, keyPath: "/new/client.key" })).toBe(true);
+        expect(usesDifferentCertificateFiles(certificateConnection, { ...certificateConnection, caPath: "/new/ca.pem" })).toBe(true);
     });
 });
 
 describe("validateCertificateFiles", () => {
     it("accepts a readable certificate and an unencrypted PEM key", () => {
         expect(validateCertificateFiles(certificatePath, keyPath)).toBeUndefined();
+    });
+
+    it("accepts certificates without a CN", () => {
+        expect(validateCertificateFiles(fixture("san-only-cert.pem"), keyPath)).toBeUndefined();
+        expect(validateCertificateFiles(fixture("no-name-cert.pem"), keyPath)).toBeUndefined();
     });
 
     it("requires both the certificate and the key", () => {
@@ -130,7 +157,7 @@ describe("validateCertificateFiles", () => {
         expect(validateCertificateFiles(certificatePath, fixture("fake-encrypted.key"))).toMatch(/Encrypted private keys/);
     });
 
-    for (const character of ["$", "`", '"', "\n", "\r"]) {
+    for (const character of ["$", "`", '"', "!", "%", "\n", "\r"]) {
         it(`refuses paths containing ${JSON.stringify(character)}, which a terminal would interpret`, () => {
             const unsafe = `/tmp/bad${character}name.pem`;
             expect(validateCertificateFiles(unsafe, keyPath)).toMatch(/Client certificate path can't contain/);

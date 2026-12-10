@@ -28,7 +28,7 @@ import { hasQueryService, hasSearchService } from "./common";
 import { SecretService } from "./secretService";
 import ConnectionEvents from "./events/connectionEvents";
 import { SdkDoctorRunner } from "../tools/SDKDocterRunner";
-import { getCertificateUsername, getConnectOptions, isCertificateAuth, validateCertificateFiles } from "./connectionAuth";
+import { getCertificateName, getConnectOptions, isCertificateAuth, usesDifferentCertificateFiles, validateCertificateFiles } from "./connectionAuth";
 
 export function getConnectionId(connection: Pick<IConnection, "url" | "username" | "authType">) {
   const { url, username } = connection;
@@ -115,7 +115,7 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
           // Certificate login always runs over TLS
           connection = {
             url: Constants.prefixSecureURL + message.url,
-            username: getCertificateUsername(message.certificatePath),
+            username: getCertificateName(message.certificatePath),
             connectionIdentifier: message.connectionIdentifier,
             isSecure: true,
             authType: "certificate",
@@ -129,7 +129,17 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         }
         const connections = getConnections();
         const connectionId = getConnectionId(connection);
-        if (connections && connections[connectionId]) {
+        // A renewed certificate (same name and server, new files) updates the saved connection
+        let replacedConnection: IConnection | undefined;
+        if (connections && connections[connectionId] && isCertificateAuth(connection) && usesDifferentCertificateFiles(connections[connectionId], connection)) {
+          const answer = await vscode.window.showInformationMessage(`A connection named '${connections[connectionId].connectionIdentifier}' already exists for this certificate and server, with different certificate files.\n Update it to use the new files?`, { modal: true }, "Update and Connect");
+          if (answer !== "Update and Connect") {
+            currentPanel.dispose();
+            addConnection(clusterConnectionTreeProvider, message);
+            break;
+          }
+          replacedConnection = connections[connectionId];
+        } else if (connections && connections[connectionId]) {
           const answer = await vscode.window.showInformationMessage(`A connection named '${connections[connectionId].connectionIdentifier}' already contains the same user and server.\n To proceed, either delete the existing connection & try again or continue to the existing connection`, { modal: true }, "Connect to Existing");
           // If the user chooses the "Connect to Existing" option, use the existing connection, refresh the UI and close the current panel.
           if (answer === "Connect to Existing") {
@@ -153,9 +163,13 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
           const connections = getConnections();
           if (connections) {
             const connectionStatus = await useConnection(connections[connectionId]);
-            // If the connection fails we should delete the saved cluster and show the addConnection() window again
+            // If the connection fails we should delete the saved cluster (or restore the one it replaced) and show the addConnection() window again
             if (connectionStatus === false) {
-              delete connections[connectionId];
+              if (replacedConnection) {
+                connections[connectionId] = replacedConnection;
+              } else {
+                delete connections[connectionId];
+              }
               Global.state.update(Constants.connectionKeys, connections);
               const secretService = SecretService.getInstance();
               secretService.delete(`${Constants.extensionID}-${connectionId}`);
@@ -201,7 +215,7 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
               const host = connectionUrl.replace(/^couchbases?:\/\//, '');
               await connect(Constants.prefixSecureURL + host, getConnectOptions({
                 url: Constants.prefixSecureURL + host,
-                username: getCertificateUsername(message.certificatePath),
+                username: getCertificateName(message.certificatePath),
                 connectionIdentifier: '',
                 isSecure: true,
                 authType: "certificate",
