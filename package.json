@@ -143,6 +143,13 @@
     "uuid": "^9.0.1",
     "vscode-json-languageservice": "^5.3.11"
   },
+  "overrides": {
+    "mocha": {
+      "js-yaml": "^4.3.2",
+      "minimatch": "^4.2.5",
+      "nanoid": "^3.3.18"
+    }
+  },
   "activationEvents": [
     "onFileSystem:couchbase",
     "onNotebook:vscode-couchbase.couchbase-query-notebook",
