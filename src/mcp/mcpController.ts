@@ -29,7 +29,7 @@ import {
 import { MCPLogIds } from './mcpLogIds';
 import { SecretService } from '../util/secretService';
 import { Constants } from '../util/constants';
-import { isCertificateAuth } from '../util/connectionAuth';
+import { isCertificateAuth, passwordOnlyReason } from '../util/connectionAuth';
 
 export type MCPServerStartupConfig = 'prompt' | 'autoStartEnabled' | 'autoStartDisabled';
 
@@ -194,7 +194,8 @@ export class MCPController {
   }
 
   private async getConnectionPassword(connection: IConnection): Promise<string> {
-    if (isCertificateAuth(connection)) {
+    // Certificate connections have no password; an OAuth connection's stored secret is the OAuth client secret
+    if (isCertificateAuth(connection) || passwordOnlyReason(connection, 'MCP')) {
       return '';
     }
     const secretService = SecretService.getInstance(this.context);
@@ -212,6 +213,12 @@ export class MCPController {
 
       const activeConnection = this.getActiveConnection();
       if (!activeConnection) {
+        return;
+      }
+      // The Couchbase MCP server can't log in with an OAuth access token yet
+      const unavailable = passwordOnlyReason(activeConnection, 'The Couchbase MCP server');
+      if (unavailable) {
+        vscode.window.showInformationMessage(unavailable);
         return;
       }
 
@@ -442,6 +449,14 @@ export class MCPController {
       const activeConnection = this.getActiveConnection();
 
       logger.debug(`Active connection changed - connectionId: ${activeConnection?.connectionIdentifier}, serverStarted: ${!!this.serverInfo}`);
+
+      if (activeConnection && passwordOnlyReason(activeConnection, 'MCP')) {
+        // Don't leave a server running with the previous connection's credentials
+        if (this.serverInfo) {
+          await this.stopServer();
+        }
+        return;
+      }
 
       if (activeConnection) {
         void this.promptForMCPAutoStart();

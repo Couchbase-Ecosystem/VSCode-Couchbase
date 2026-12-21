@@ -14,12 +14,14 @@
  *   limitations under the License.
  */
 import { Cluster } from "couchbase";
+import { OAuthSettings } from "../util/jwtCredentials";
 
-export type ConnectionAuthType = "password" | "certificate";
+export type ConnectionAuthType = "password" | "certificate" | "jwt";
 
 export interface IConnection {
   readonly url: string;
-  // For certificate connections: the user the certificate maps to (its CN), for display and the connection id
+  // For certificate connections: the user the certificate maps to (its CN), for display and the connection id.
+  // For OAuth 2.0 (JWT) connections: the OAuth client ID
   readonly username: string;
   readonly password?: string;
   readonly connectionIdentifier: string;
@@ -29,8 +31,10 @@ export interface IConnection {
   // PEM files, used when authType is "certificate"
   readonly certificatePath?: string;
   readonly keyPath?: string;
-  // Optional CA to trust the cluster's TLS certificate (PEM)
+  // Optional CA to trust the cluster's TLS certificate (PEM), for certificate and OAuth 2.0 (JWT) connections
   readonly caPath?: string;
+  // Used when authType is "jwt"; the client secret is kept in the secret store like a password
+  readonly oauth?: OAuthSettings;
   services?: string[];
   cluster?: Cluster;
 }

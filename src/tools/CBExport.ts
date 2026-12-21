@@ -5,7 +5,7 @@ import { getCurrentDateTime } from "../util/util";
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth } from "../util/connectionAuth";
+import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export class CBExport {
     static async export(
@@ -25,6 +25,16 @@ export class CBExport {
         const connection = getActiveConnection();
         if(!connection){
             return;
+        }
+
+        const unavailable = passwordOnlyReason(connection, "Data Export");
+
+        if (unavailable) {
+
+            vscode.window.showInformationMessage(unavailable);
+
+            return;
+
         }
 
         const allScopes = scopes.includes("All Scopes");

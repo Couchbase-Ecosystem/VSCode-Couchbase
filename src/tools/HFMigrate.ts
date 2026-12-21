@@ -1,4 +1,5 @@
 import { CBTools, Type } from "../util/DependencyDownloaderUtils/CBTool";
+import { passwordOnlyReason } from "../util/connectionAuth";
 import { getActiveConnection, getConnectionId } from "../util/connections";
 import { Constants } from "../util/constants";
 import * as vscode from "vscode";
@@ -24,6 +25,11 @@ export class HuggingFaceToCouchbase {
     ): Promise<string | undefined> {
         const connection = getActiveConnection();
         if (!connection) {
+            return undefined;
+        }
+        const unavailable = passwordOnlyReason(connection, "Hugging Face migration", false);
+        if (unavailable) {
+            vscode.window.showInformationMessage(unavailable);
             return undefined;
         }
         const secretService = SecretService.getInstance();
@@ -65,6 +71,11 @@ export class HuggingFaceToCouchbase {
         if (!connection) {
             return undefined;
         }
+        const unavailable = passwordOnlyReason(connection, "Hugging Face migration", false);
+        if (unavailable) {
+            vscode.window.showInformationMessage(unavailable);
+            return undefined;
+        }
         const secretService = SecretService.getInstance();
         const password = await secretService.get(
             `${Constants.extensionID}-${getConnectionId(connection)}`
@@ -104,6 +115,11 @@ export class HuggingFaceToCouchbase {
     ): Promise<string | undefined> {
         const connection = getActiveConnection();
         if (!connection) {
+            return undefined;
+        }
+        const unavailable = passwordOnlyReason(connection, "Hugging Face migration", false);
+        if (unavailable) {
+            vscode.window.showInformationMessage(unavailable);
             return undefined;
         }
         const secretService = SecretService.getInstance();
@@ -151,6 +167,11 @@ export class HuggingFaceToCouchbase {
     ): Promise<void> {
         const connection = getActiveConnection();
         if (!connection) {
+            return;
+        }
+        const unavailable = passwordOnlyReason(connection, "Hugging Face migration", false);
+        if (unavailable) {
+            vscode.window.showInformationMessage(unavailable);
             return;
         }
 

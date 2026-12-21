@@ -23,20 +23,50 @@ import { ServerOverview } from "./ServerOverview";
 import { getFTSNodes, getServerURL } from "./NSLookup";
 import { BucketOverview } from "./BucketOverview";
 import { SecretService } from "../secretService";
-import { getRestAuth, isCertificateAuth } from "../connectionAuth";
+import { getRestAuth, isCertificateAuth, isJwtAuth } from "../connectionAuth";
+import { getActiveJwtSession, requestAccessToken } from "../jwtCredentials";
 export class CouchbaseRestAPI {
     constructor(
         public readonly connection: IConnection,
+        // An access token to use instead of the active session's, for an OAuth connection that is being tested
+        private readonly accessToken?: string,
     ) { }
 
-    // Basic auth for password connections, the client certificate for certificate connections
+    // Basic auth for password connections, the client certificate for certificate connections,
+    // a Bearer access token for OAuth 2.0 (JWT) connections
     private async getAuth(): Promise<ReturnType<typeof getRestAuth> | undefined> {
         if (isCertificateAuth(this.connection)) {
             return getRestAuth(this.connection);
         }
+        if (isJwtAuth(this.connection)) {
+            return getRestAuth(this.connection, this.accessToken ?? await this.currentAccessToken());
+        }
         const secretService = SecretService.getInstance();
         const password = await secretService.get(`${Constants.extensionID}-${getConnectionId(this.connection)}`);
         return password ? getRestAuth(this.connection, password) : undefined;
+    }
+
+    // The active session's token when this is the active connection, otherwise a new token from the identity provider
+    private async currentAccessToken(): Promise<string> {
+        const id = getConnectionId(this.connection);
+        const session = getActiveJwtSession();
+        if (session && session.connectionId === id) {
+            return session.current();
+        }
+        const secret = await SecretService.getInstance().get(`${Constants.extensionID}-${id}`);
+        return (await requestAccessToken(this.connection.oauth!, secret)).token;
+    }
+
+    /** The signed-in user and its roles, as the cluster sees them. */
+    public async getWhoAmI(): Promise<{ id: string; domain: string; roles?: { role: string; bucket_name?: string }[] } | undefined> {
+        const auth = await this.getAuth();
+        if (!auth) {
+            return undefined;
+        }
+        let url = (await getServerURL(this.connection.url))[0];
+        url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`) + "/whoami";
+        const content = await axios.get(url, { headers: auth.headers, httpsAgent: auth.httpsAgent, maxRedirects: 0 });
+        return content.data;
     }
 
     public async getOverview(): Promise<ServerOverview | undefined> {

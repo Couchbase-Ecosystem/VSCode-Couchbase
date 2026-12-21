@@ -11,6 +11,7 @@ import { ParsingFailureError, PlanningFailureError } from "couchbase";
 import CollectionNode from "./CollectionNode";
 import InformationNode from "./InformationNode";
 import { PagerNode } from "./PagerNode";
+import { jwtPermissionMessage } from "../util/permissionErrors";
 
 export class CollectionDirectory implements INode {
     // Collections added from the search box; cleared when the tree is collapsed
@@ -123,7 +124,7 @@ export class CollectionDirectory implements INode {
           } catch (err: any) {
             logger.error("Failed to load Collections");
             logger.debug(err);
-            throw new Error(err);
+            throw new Error(jwtPermissionMessage(getActiveConnection(), err) ?? err);
           }
         }
         if (hasMore) {

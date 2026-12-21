@@ -8,7 +8,10 @@ import {
     getConnectOptions,
     getRestAuth,
     isCertificateAuth,
+    isJwtAuth,
+    passwordOnlyReason,
     usesDifferentCertificateFiles,
+    validateCaFile,
     validateCertificateFiles,
 } from "./connectionAuth";
 
@@ -16,6 +19,9 @@ import {
 jest.mock("couchbase", () => ({
     CertificateAuthenticator: class CertificateAuthenticator {
         constructor(public certificatePath: string, public keyPath: string) {}
+    },
+    JwtAuthenticator: class JwtAuthenticator {
+        constructor(public token: string) {}
     },
 }));
 
@@ -206,5 +212,77 @@ describe("getCliCertificateArgs", () => {
     it("adds the CA only when the tool has a CA option and the connection has a CA file", () => {
         expect(getCliCertificateArgs(connection, { certificate: "--c", key: "--k", ca: "--ca" })).toContain('"/a b/ca.pem"');
         expect(getCliCertificateArgs({ ...connection, caPath: undefined }, { certificate: "--c", key: "--k", ca: "--ca" })).not.toContain("--ca");
+    });
+});
+
+const jwtConnection: IConnection = {
+    url: "couchbases://cb.example.com",
+    username: "my-client",
+    connectionIdentifier: "cb-jwt",
+    isSecure: true,
+    authType: "jwt",
+    oauth: { tokenEndpoint: "https://idp.example.com/oauth/token", clientId: "my-client" },
+};
+
+describe("OAuth 2.0 (JWT) connections", () => {
+    it("is neither a password nor a certificate connection", () => {
+        expect(isJwtAuth(jwtConnection)).toBe(true);
+        expect(isCertificateAuth(jwtConnection)).toBe(false);
+        expect(isJwtAuth(passwordConnection)).toBe(false);
+    });
+
+    it("connects with the access token through the SDK's JWT authenticator", () => {
+        expect(getConnectOptions(jwtConnection, "access-token")).toEqual({
+            authenticator: expect.objectContaining({ token: "access-token" }),
+            configProfile: "wanDevelopment",
+        });
+    });
+
+    it("trusts the given CA through the connect options, since the JWT authenticator has no CA of its own", () => {
+        expect(getConnectOptions({ ...jwtConnection, caPath: certificatePath }, "t").security).toEqual({ trustStorePath: certificatePath });
+    });
+
+    it("sends the access token as a Bearer token to the REST APIs and verifies the cluster's certificate", () => {
+        const auth = getRestAuth({ ...jwtConnection, caPath: certificatePath }, "access-token");
+
+        expect(auth.headers).toEqual({ Authorization: "Bearer access-token" });
+        expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
+        expect(auth.httpsAgent.options.ca).toEqual(fs.readFileSync(certificatePath));
+    });
+
+    it("still verifies the cluster (against the system's CAs) when no CA is chosen", () => {
+        const auth = getRestAuth(jwtConnection, "access-token");
+
+        expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
+        expect(auth.httpsAgent.options.ca).toBeUndefined();
+    });
+});
+
+describe("validateCaFile", () => {
+    it("accepts no CA, or a readable PEM certificate", () => {
+        expect(validateCaFile(undefined)).toBeUndefined();
+        expect(validateCaFile(certificatePath)).toBeUndefined();
+    });
+
+    it("reports a missing or unreadable CA file", () => {
+        expect(validateCaFile(fixture("missing-ca.pem"))).toContain("CA certificate file not found");
+        expect(validateCaFile(keyPath)).toContain("Could not read the CA certificate");
+    });
+});
+
+describe("passwordOnlyReason", () => {
+    it("blocks password-only tools for OAuth connections", () => {
+        expect(passwordOnlyReason(jwtConnection, "Data Import")).toBe(
+            "Data Import is not available yet for connections that use OAuth 2.0 (JWT). Use a username and password connection for it.");
+    });
+
+    it("blocks certificate connections only for tools that can't use a certificate", () => {
+        expect(passwordOnlyReason(certificateConnection, "Data Import")).toBeUndefined();
+        expect(passwordOnlyReason(certificateConnection, "Couchbase Shell", false)).toContain("certificate login");
+    });
+
+    it("allows password connections and no connection", () => {
+        expect(passwordOnlyReason(passwordConnection, "Couchbase Shell", false)).toBeUndefined();
+        expect(passwordOnlyReason(undefined, "Data Import")).toBeUndefined();
     });
 });
