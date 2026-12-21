@@ -586,9 +586,18 @@ async function getJwtIdentity(connection: IConnection, token: string): Promise<{
   return {
     id: String(whoAmI?.id ?? ''),
     domain: String(whoAmI?.domain ?? ''),
-    roles: (whoAmI?.roles ?? []).map((role) => role.bucket_name ? `${role.role}[${role.bucket_name}]` : role.role),
+    roles: (whoAmI?.roles ?? []).map(formatRole),
   };
 }
+
+/** A role as Couchbase writes it, e.g. data_reader[travel-sample:inventory:airline]; '*' parts at the end are left out. */
+export const formatRole = (role: { role: string; bucket_name?: string; scope_name?: string; collection_name?: string }): string => {
+  const target = [role.bucket_name, role.scope_name, role.collection_name];
+  while (target.length > 1 && (!target[target.length - 1] || target[target.length - 1] === '*')) {
+    target.pop();
+  }
+  return target[0] ? `${role.role}[${target.join(':')}]` : role.role;
+};
 
 const noRolesMessage = (user: string) =>
   `The token signs in as '${user}', but this user has no roles, so the cluster refuses every operation. `

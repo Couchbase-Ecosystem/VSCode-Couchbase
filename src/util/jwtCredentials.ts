@@ -186,10 +186,13 @@ export const requestAccessToken = async (settings: OAuthSettings, secret: string
 
 const MIN_RETRY_MS = 1000;
 const MAX_RETRY_MS = 15000;
+// Time left on the old token when renewal starts: a slow token request (up to its 15 s timeout) plus clock skew
+const RENEW_MARGIN_MS = 30000;
 
 /**
- * Keeps one connection on a valid access token. It renews the token when 80% of its lifetime has passed and
- * hands each new token to onRefresh (the SDK connection's updateCredentials); REST calls read current().
+ * Keeps one connection on a valid access token. It renews the token when 80% of its lifetime has passed, or
+ * 30 seconds before it expires if that is sooner (but never before half its lifetime), and hands each new
+ * token to onRefresh (the SDK connection's updateCredentials); REST calls read current().
  */
 export class JwtSession {
     private timer: NodeJS.Timeout | undefined;
@@ -228,7 +231,11 @@ export class JwtSession {
 
     private refreshDelay(): number {
         const remaining = this.token.expiresAt - Date.now();
-        return remaining <= 0 ? 0 : remaining - remaining / 5;
+        if (remaining <= 0) {
+            return 0;
+        }
+        // Short-lived tokens renew with room for the token request; very short ones at half their lifetime
+        return Math.max(remaining / 2, Math.min(remaining * 0.8, remaining - RENEW_MARGIN_MS));
     }
 
     private schedule(onRefresh: (token: string) => void, delay: number): void {

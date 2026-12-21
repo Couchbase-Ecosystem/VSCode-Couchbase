@@ -138,13 +138,13 @@ describe("JwtSession", () => {
     const tokenFor = (secondsLeft: number) => ({ token: `token-${secondsLeft}`, expiresAt: Date.now() + secondsLeft * 1000 });
 
     it("renews the token after 80% of its lifetime and hands it to the connection", async () => {
-        const next = tokenFor(1000);
+        const next = tokenFor(3600);
         const fetchToken = jest.fn().mockResolvedValue(next);
         const onRefresh = jest.fn();
-        const session = new JwtSession("jwt:c@couchbases://h", fetchToken, tokenFor(100));
+        const session = new JwtSession("jwt:c@couchbases://h", fetchToken, tokenFor(1000));
         session.start(onRefresh);
 
-        await jest.advanceTimersByTimeAsync(79_000);
+        await jest.advanceTimersByTimeAsync(799_000);
         expect(fetchToken).not.toHaveBeenCalled();
         await jest.advanceTimersByTimeAsync(1_000);
 
@@ -157,19 +157,38 @@ describe("JwtSession", () => {
     it("keeps the current token and retries sooner when renewal fails", async () => {
         const fetchToken = jest.fn().mockRejectedValueOnce(new Error("503")).mockResolvedValue(tokenFor(1000));
         const onRefresh = jest.fn();
-        const session = new JwtSession("id", fetchToken, tokenFor(100));
+        const session = new JwtSession("id", fetchToken, tokenFor(1000));
         session.start(onRefresh);
 
-        await jest.advanceTimersByTimeAsync(80_000);
+        await jest.advanceTimersByTimeAsync(800_000);
         expect(onRefresh).not.toHaveBeenCalled();
-        expect(session.current()).toBe("token-100");
+        expect(session.current()).toBe("token-1000");
 
-        // Retries within 15 seconds while the old token (20 s left) is still valid
+        // Retries within 15 seconds while the old token (200 s left) is still valid
         await jest.advanceTimersByTimeAsync(15_000);
         expect(fetchToken).toHaveBeenCalledTimes(2);
         expect(onRefresh).toHaveBeenCalledTimes(1);
         session.stop();
     });
+
+    // A token request can take up to 15 seconds; renewing at 80% of a short lifetime would leave less than that
+    for (const [lifetime, renewAt] of [
+        [120, 90],  // 30 seconds before expiry, sooner than 80% (96 s)
+        [300, 240], // 80%, which already leaves a minute
+        [30, 15],   // too short for a 30-second margin: half its lifetime
+    ]) {
+        it(`renews a ${lifetime}-second token after ${renewAt} seconds`, async () => {
+            const fetchToken = jest.fn().mockResolvedValue(tokenFor(3600));
+            const session = new JwtSession("id", fetchToken, tokenFor(lifetime));
+            session.start(jest.fn());
+
+            await jest.advanceTimersByTimeAsync(renewAt * 1000 - 1);
+            expect(fetchToken).not.toHaveBeenCalled();
+            await jest.advanceTimersByTimeAsync(1);
+            expect(fetchToken).toHaveBeenCalledTimes(1);
+            session.stop();
+        });
+    }
 
     it("stops renewing once stopped, even if a request was in flight", async () => {
         let resolve: (value: unknown) => void = () => undefined;

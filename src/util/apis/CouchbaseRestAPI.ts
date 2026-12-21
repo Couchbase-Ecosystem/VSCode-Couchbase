@@ -61,16 +61,31 @@ export class CouchbaseRestAPI {
     }
 
     /** The signed-in user and its roles, as the cluster sees them. */
-    public async getWhoAmI(): Promise<{ id: string; domain: string; roles?: { role: string; bucket_name?: string }[] } | undefined> {
-        const auth = await this.getAuth();
-        if (!auth) {
-            return undefined;
+    public async getWhoAmI(): Promise<{ id: string; domain: string; roles?: { role: string; bucket_name?: string; scope_name?: string; collection_name?: string }[] } | undefined> {
+        // Only used to explain other failures, so it must not hang: the deadline covers server discovery (DNS) too
+        const deadline = Date.now() + WHOAMI_TIMEOUT_MS;
+        const request = (async () => {
+            const auth = await this.getAuth();
+            if (!auth) {
+                return undefined;
+            }
+            let url = (await getServerURL(this.connection.url))[0];
+            url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`) + "/whoami";
+            const timeout = Math.max(1, deadline - Date.now());
+            const content = await axios.get(url, { headers: auth.headers, httpsAgent: auth.httpsAgent, maxRedirects: 0, timeout });
+            return content.data;
+        })();
+        // A late failure after the deadline has nobody waiting for it
+        request.catch(() => undefined);
+        let timer: NodeJS.Timeout | undefined;
+        const expired = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`/whoami did not answer within ${WHOAMI_TIMEOUT_MS / 1000} seconds`)), WHOAMI_TIMEOUT_MS);
+        });
+        try {
+            return await Promise.race([request, expired]);
+        } finally {
+            clearTimeout(timer);
         }
-        let url = (await getServerURL(this.connection.url))[0];
-        url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`) + "/whoami";
-        // Only used to explain other failures, so it must not hang
-        const content = await axios.get(url, { headers: auth.headers, httpsAgent: auth.httpsAgent, maxRedirects: 0, timeout: WHOAMI_TIMEOUT_MS });
-        return content.data;
     }
 
     public async getOverview(): Promise<ServerOverview | undefined> {
