@@ -65,7 +65,13 @@ export class CollectionDirectory implements INode {
         }
 
         const couchbaseRestAPI = new CouchbaseRestAPI(connection);
-        const KVCollectionCount: Map<string, number> = await couchbaseRestAPI.getKVDocumentCount(this.bucketName, this.scopeName);
+        let KVCollectionCount: Map<string, number>;
+        try {
+          KVCollectionCount = await couchbaseRestAPI.getKVDocumentCount(this.bucketName, this.scopeName);
+        } catch (err) {
+          const permissionMessage = jwtPermissionMessage(connection, err);
+          throw permissionMessage ? new Error(permissionMessage) : err;
+        }
 
         const visibleCollections = [
             ...searched.map((name) => ({ name, isSearchResult: true })),

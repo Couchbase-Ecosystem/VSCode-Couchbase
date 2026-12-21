@@ -1,6 +1,6 @@
 import axios from "axios";
 import { IConnection } from "../../types/IConnection";
-import { CouchbaseRestAPI } from "./CouchbaseRestAPI";
+import { CouchbaseRestAPI, WHOAMI_TIMEOUT_MS } from "./CouchbaseRestAPI";
 
 jest.mock("axios");
 jest.mock("./NSLookup", () => ({
@@ -86,5 +86,25 @@ describe("CouchbaseRestAPI.getKVDocumentCount", () => {
 
         expect(counts.size).toBe(0);
         expect(mockedPost).not.toHaveBeenCalled();
+    });
+});
+
+describe("CouchbaseRestAPI.getWhoAmI", () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockSecretGet.mockResolvedValue("password");
+    });
+
+    // Only used to explain a failed connection, so a stalled management port must not hold up the error
+    it("gives up after a fixed time and does not follow redirects", async () => {
+        (axios.get as jest.Mock).mockResolvedValue({ data: { id: "Administrator", domain: "admin", roles: [] } });
+
+        const whoAmI = await new CouchbaseRestAPI(connection(true)).getWhoAmI();
+
+        expect(whoAmI?.id).toBe("Administrator");
+        const [url, options] = (axios.get as jest.Mock).mock.calls[0];
+        expect(url).toBe("https://node1.example.com:18091/whoami");
+        expect(options).toEqual(expect.objectContaining({ timeout: WHOAMI_TIMEOUT_MS, maxRedirects: 0 }));
+        expect(WHOAMI_TIMEOUT_MS).toBe(10000);
     });
 });

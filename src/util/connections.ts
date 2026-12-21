@@ -423,10 +423,15 @@ export async function useConnection(connection: IConnection): Promise<boolean> {
           session.stop();
           await connection.cluster?.close().catch(() => undefined);
           connection.cluster = undefined;
-          // The Data service refuses a user without roles with a bare protocol error; /whoami still answers
-          const identity = await getJwtIdentity(connection, session.current()).catch(() => undefined);
-          if (identity && identity.roles.length === 0) {
-            rolesHint = noRolesMessage(identity.id);
+          // The Data service refuses a user without roles with a bare protocol error; /whoami still answers.
+          // Optional: a failure here (even an expired token) must not replace the original error.
+          try {
+            const identity = await getJwtIdentity(connection, session.current());
+            if (identity.roles.length === 0) {
+              rolesHint = noRolesMessage(identity.id);
+            }
+          } catch {
+            // keep the original error
           }
         }
         handleConnectionError(rolesHint ? new Error(rolesHint) : err, connection);

@@ -25,6 +25,9 @@ import { BucketOverview } from "./BucketOverview";
 import { SecretService } from "../secretService";
 import { getRestAuth, isCertificateAuth, isJwtAuth } from "../connectionAuth";
 import { getActiveJwtSession, requestAccessToken } from "../jwtCredentials";
+
+export const WHOAMI_TIMEOUT_MS = 10000;
+
 export class CouchbaseRestAPI {
     constructor(
         public readonly connection: IConnection,
@@ -65,7 +68,8 @@ export class CouchbaseRestAPI {
         }
         let url = (await getServerURL(this.connection.url))[0];
         url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`) + "/whoami";
-        const content = await axios.get(url, { headers: auth.headers, httpsAgent: auth.httpsAgent, maxRedirects: 0 });
+        // Only used to explain other failures, so it must not hang
+        const content = await axios.get(url, { headers: auth.headers, httpsAgent: auth.httpsAgent, maxRedirects: 0, timeout: WHOAMI_TIMEOUT_MS });
         return content.data;
     }
 

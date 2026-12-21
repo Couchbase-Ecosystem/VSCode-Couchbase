@@ -178,6 +178,32 @@ describe("adding an OAuth 2.0 (JWT) connection", () => {
         expect(savedConnections()).toEqual({});
     });
 
+    it("restores the saved connection and secret when the token expires while a failed Update and Connect is waiting", async () => {
+        mockedRequestToken.mockResolvedValue(tokenFor("access-1", 3600));
+        mockedConnect.mockResolvedValue({ updateCredentials: jest.fn(), close: jest.fn() });
+        await mockPanel.onMessage!({ ...jwtSubmit, oauthClientSecret: "old-s3cret" });
+        const saved = savedConnections()[expectedId];
+        setActiveConnection();
+        jest.clearAllMocks();
+
+        // The new token lives 5 seconds; the cluster takes 10 to refuse the connection
+        jest.useFakeTimers();
+        (vscode.window.showInformationMessage as jest.Mock).mockResolvedValueOnce("Update and Connect");
+        mockedRequestToken.mockResolvedValue(tokenFor("access-2", 5));
+        mockedConnect.mockReturnValue(new Promise((_resolve, reject) => setTimeout(() => reject(new Error("protocol_error (1004)")), 10_000)));
+        addConnection(treeProvider);
+
+        const submitted = mockPanel.onMessage!({ ...jwtSubmit, oauthClientSecret: "new-s3cret", oauthScope: "couchbase" });
+        await jest.advanceTimersByTimeAsync(10_000);
+        await submitted;
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("protocol_error (1004)"), { modal: true }, "Troubleshoot Link");
+        expect(mockWhoAmI).not.toHaveBeenCalled();
+        expect(savedConnections()[expectedId]).toEqual(saved);
+        expect(mockSecrets.get(`${Constants.extensionID}-${expectedId}`)).toBe("old-s3cret");
+        expect(getActiveJwtSession()).toBeUndefined();
+    });
+
     it("rejects a plain HTTP token endpoint before sending the secret anywhere", async () => {
         await mockPanel.onMessage!({ ...jwtSubmit, oauthTokenEndpoint: "http://idp.example.com/oauth/token" });
 
