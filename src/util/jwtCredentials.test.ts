@@ -190,6 +190,22 @@ describe("JwtSession", () => {
         });
     }
 
+    it("waits for a token that lives longer than the timer limit (about 24.8 days) instead of renewing at once", async () => {
+        const day = 24 * 60 * 60 * 1000;
+        const fetchToken = jest.fn().mockResolvedValue(tokenFor(3600));
+        const session = new JwtSession("id", fetchToken, tokenFor(60 * 24 * 60 * 60));
+        session.start(jest.fn());
+
+        await jest.advanceTimersByTimeAsync(1_000);
+        expect(fetchToken).not.toHaveBeenCalled();
+        // 80% of 60 days
+        await jest.advanceTimersByTimeAsync(48 * day - 1_001);
+        expect(fetchToken).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(fetchToken).toHaveBeenCalledTimes(1);
+        session.stop();
+    });
+
     it("stops renewing once stopped, even if a request was in flight", async () => {
         let resolve: (value: unknown) => void = () => undefined;
         const fetchToken = jest.fn(() => new Promise((r) => { resolve = r; })) as any;

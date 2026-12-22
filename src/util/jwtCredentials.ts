@@ -188,6 +188,8 @@ const MIN_RETRY_MS = 1000;
 const MAX_RETRY_MS = 15000;
 // Time left on the old token when renewal starts: a slow token request (up to its 15 s timeout) plus clock skew
 const RENEW_MARGIN_MS = 30000;
+// Longest delay setTimeout accepts (about 24.8 days); a longer one fires at once
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Keeps one connection on a valid access token. It renews the token when 80% of its lifetime has passed, or
@@ -239,7 +241,14 @@ export class JwtSession {
     }
 
     private schedule(onRefresh: (token: string) => void, delay: number): void {
-        this.timer = setTimeout(() => this.refresh(onRefresh), delay);
+        // Tokens that live longer than the timer limit are waited for in steps
+        this.timer = setTimeout(() => {
+            if (delay > MAX_TIMER_MS) {
+                this.schedule(onRefresh, delay - MAX_TIMER_MS);
+            } else {
+                void this.refresh(onRefresh);
+            }
+        }, Math.min(delay, MAX_TIMER_MS));
         // Don't keep the extension host alive just to renew a token
         this.timer.unref?.();
     }
