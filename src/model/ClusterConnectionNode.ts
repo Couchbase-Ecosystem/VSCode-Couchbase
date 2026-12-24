@@ -25,6 +25,7 @@ import InformationNode from "./InformationNode";
 import { logger } from "../logger/logger";
 import { CacheService } from "../../src/util/cacheService/cacheService";
 import { Constants } from "../util/constants";
+import { jwtPermissionMessage } from "../util/permissionErrors";
 
 export class ClusterConnectionNode implements INode {
   constructor(
@@ -88,7 +89,7 @@ export class ClusterConnectionNode implements INode {
     } catch (err: any) {
       logger.error("Failed to load Buckets");
       logger.debug(err);
-      throw new Error(err);
+      throw new Error(jwtPermissionMessage(getActiveConnection(), err) ?? err);
     }
     if (nodes.length === 0) {
       nodes.push(new InformationNode("No buckets found"));

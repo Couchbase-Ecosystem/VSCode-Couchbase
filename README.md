@@ -19,6 +19,20 @@ To connect to a Couchbase Cluster, follow these steps:
 
 ![Add Connection to Cluster](https://raw.githubusercontent.com/Couchbase-Ecosystem/VSCode-Couchbase/refs/heads/main/gifs/AddConnection.gif)
 
+#### Connect with OAuth 2.0 (JWT)
+Couchbase Server 8.5 and later can accept JSON Web Tokens (JWTs) from an identity provider instead of a password. To use one, select **OAuth 2.0 (JWT)** under **Authentication** and enter:
+- **Token endpoint**: the identity provider's HTTPS token endpoint (`token_endpoint` in its OpenID Connect discovery document; for Auth0, `https://<tenant-domain>/oauth/token`).
+- **Client ID** and **Client secret** of an application that can use the client credentials grant. The secret is kept in VS Code's secret storage.
+- **CA certificate** (optional): the PEM file of the CA that signed the cluster's certificate, if it isn't publicly trusted.
+
+Under **OAuth request options**, choose how the client authenticates (`client_secret_basic` or `client_secret_post`), add any scopes your provider requires, and set **Target parameter** to `audience` or `resource` if it needs one. With Auth0, choose `audience` and enter the API identifier.
+
+The extension gets an access token when it connects and renews it on the live connection before it expires. OAuth connections always use TLS (`couchbases://`); use a host name covered by the cluster's certificate. **Test Connection** checks each step: the token, the cluster connection, and the user and roles the cluster maps the token to.
+
+On the cluster, register the token issuer under **Security > JWT** (or `/settings/jwt`) with the token's exact `iss`, its audience and signing keys, then give the token's subject roles: create an external user named after the `sub` claim, or turn on JIT provisioning with role mapping rules. A token whose subject has no roles still signs in, but every operation is refused. See [JWT authentication](https://docs.couchbase.com/server/current/manage/manage-security/manage-jwt.html) in the Couchbase Server docs.
+
+Data Import, Data Export, the MongoDB, DynamoDB and Hugging Face migrations, Couchbase Shell and the MCP server can't use an OAuth access token yet. Use a username and password connection for them.
+
 ### Connect, Disconnect or Delete a Cluster Connection
 Right-click on the connection to open the context menu. From the context menu, you will be able to choose between options to Connect, Disconnect or Delete the Cluster.
 

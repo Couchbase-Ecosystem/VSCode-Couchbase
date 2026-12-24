@@ -1,17 +1,28 @@
 import * as fs from "fs";
 import * as https from "https";
 import { X509Certificate } from "crypto";
-import { CertificateAuthenticator, ConnectOptions } from "couchbase";
+import { CertificateAuthenticator, ConnectOptions, JwtAuthenticator } from "couchbase";
 import { IConnection } from "../types/IConnection";
 
 export const isCertificateAuth = (connection: Pick<IConnection, "authType">): boolean =>
     connection.authType === "certificate";
 
+export const isJwtAuth = (connection: Pick<IConnection, "authType">): boolean =>
+    connection.authType === "jwt";
+
 /**
- * Options for couchbase.connect(): a client certificate for certificate connections,
- * otherwise username and password.
+ * Options for couchbase.connect(): a client certificate for certificate connections, an access token for
+ * OAuth 2.0 (JWT) connections, otherwise username and password. credential is the password or the access token.
  */
-export const getConnectOptions = (connection: IConnection, password?: string): ConnectOptions => {
+export const getConnectOptions = (connection: IConnection, credential?: string): ConnectOptions => {
+    if (isJwtAuth(connection)) {
+        // The SDK only sends the token to the Data service over TLS, and JwtAuthenticator has no CA option of its own
+        return {
+            authenticator: new JwtAuthenticator(credential!),
+            ...(connection.caPath ? { security: { trustStorePath: connection.caPath } } : {}),
+            configProfile: "wanDevelopment",
+        };
+    }
     if (isCertificateAuth(connection)) {
         return {
             authenticator: new CertificateAuthenticator(connection.certificatePath!, connection.keyPath!),
@@ -19,14 +30,25 @@ export const getConnectOptions = (connection: IConnection, password?: string): C
             configProfile: "wanDevelopment",
         };
     }
-    return { username: connection.username, password, configProfile: "wanDevelopment" };
+    return { username: connection.username, password: credential, configProfile: "wanDevelopment" };
 };
 
 /**
  * Headers and TLS agent for the cluster's REST APIs. Certificate connections authenticate
  * with the client certificate during the TLS handshake, so they send no Authorization header.
  */
-export const getRestAuth = (connection: IConnection, password?: string): { headers: Record<string, string>; httpsAgent: https.Agent } => {
+export const getRestAuth = (connection: IConnection, credential?: string): { headers: Record<string, string>; httpsAgent: https.Agent } => {
+    if (isJwtAuth(connection)) {
+        // Couchbase's HTTP services take the access token as a Bearer token. Verify the cluster's certificate,
+        // as for certificate login, so the token is only sent to the cluster.
+        return {
+            headers: { Authorization: `Bearer ${credential}` },
+            httpsAgent: new https.Agent({
+                ...(connection.caPath ? { ca: fs.readFileSync(connection.caPath) } : {}),
+                rejectUnauthorized: true,
+            }),
+        };
+    }
     if (isCertificateAuth(connection)) {
         return {
             headers: {},
@@ -41,7 +63,7 @@ export const getRestAuth = (connection: IConnection, password?: string): { heade
         };
     }
     return {
-        headers: { Authorization: `Basic ${Buffer.from(`${connection.username}:${password}`).toString("base64")}` },
+        headers: { Authorization: `Basic ${Buffer.from(`${connection.username}:${credential}`).toString("base64")}` },
         httpsAgent: new https.Agent({ rejectUnauthorized: false }),
     };
 };
@@ -131,4 +153,37 @@ export const getCliCertificateArgs = (
         args.push(flags.ca, quoteArgument(connection.caPath));
     }
     return args;
+};
+
+/** Checks the optional CA file of an OAuth 2.0 (JWT) connection. Returns an error message, or undefined when it looks valid. */
+export const validateCaFile = (caPath?: string): string | undefined => {
+    if (!caPath) {
+        return undefined;
+    }
+    if (UNSAFE_PATH_CHARACTERS.test(caPath)) {
+        return "CA certificate path can't contain $, `, \", !, % or line breaks; move or rename the file";
+    }
+    if (!fs.existsSync(caPath)) {
+        return `CA certificate file not found: ${caPath}`;
+    }
+    try {
+        new X509Certificate(fs.readFileSync(caPath));
+    } catch (err) {
+        return `Could not read the CA certificate (PEM): ${err instanceof Error ? err.message : err}`;
+    }
+    return undefined;
+};
+
+/**
+ * Why a feature that needs a username and password (or a client certificate) can't run on this connection,
+ * or undefined when it can. The command-line tools, Couchbase Shell and the MCP server can't use an OAuth access token yet.
+ */
+export const passwordOnlyReason = (connection: Pick<IConnection, "authType"> | undefined, feature: string, allowsCertificate = true): string | undefined => {
+    if (connection && isJwtAuth(connection)) {
+        return `${feature} is not available yet for connections that use OAuth 2.0 (JWT). Use a username and password connection for it.`;
+    }
+    if (connection && !allowsCertificate && isCertificateAuth(connection)) {
+        return `${feature} is not available yet for connections that use certificate login.`;
+    }
+    return undefined;
 };

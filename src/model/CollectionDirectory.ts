@@ -11,6 +11,7 @@ import { ParsingFailureError, PlanningFailureError } from "couchbase";
 import CollectionNode from "./CollectionNode";
 import InformationNode from "./InformationNode";
 import { PagerNode } from "./PagerNode";
+import { jwtPermissionMessage } from "../util/permissionErrors";
 
 export class CollectionDirectory implements INode {
     // Collections added from the search box; cleared when the tree is collapsed
@@ -64,7 +65,13 @@ export class CollectionDirectory implements INode {
         }
 
         const couchbaseRestAPI = new CouchbaseRestAPI(connection);
-        const KVCollectionCount: Map<string, number> = await couchbaseRestAPI.getKVDocumentCount(this.bucketName, this.scopeName);
+        let KVCollectionCount: Map<string, number>;
+        try {
+          KVCollectionCount = await couchbaseRestAPI.getKVDocumentCount(this.bucketName, this.scopeName);
+        } catch (err) {
+          const permissionMessage = jwtPermissionMessage(connection, err);
+          throw permissionMessage ? new Error(permissionMessage) : err;
+        }
 
         const visibleCollections = [
             ...searched.map((name) => ({ name, isSearchResult: true })),
@@ -123,7 +130,7 @@ export class CollectionDirectory implements INode {
           } catch (err: any) {
             logger.error("Failed to load Collections");
             logger.debug(err);
-            throw new Error(err);
+            throw new Error(jwtPermissionMessage(getActiveConnection(), err) ?? err);
           }
         }
         if (hasMore) {

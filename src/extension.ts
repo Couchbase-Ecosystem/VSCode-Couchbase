@@ -96,13 +96,14 @@ import { MCPController } from "./mcp/mcpController";
 import { getActiveConnection } from "./util/connections";
 import { extractDocumentInfo } from "./util/common";
 import { getFavoriteCollections, setCollectionFavorite } from "./util/collectionListing";
-import { isCertificateAuth } from "./util/connectionAuth";
+import { passwordOnlyReason } from "./util/connectionAuth";
 
-// The Hugging Face migrator only takes a username and password so far
-const isUnavailableWithCertificate = (feature: string): boolean => {
-  const connection = getActiveConnection();
-  if (connection && isCertificateAuth(connection)) {
-    vscode.window.showInformationMessage(`${feature} is not available yet for connections that use certificate login.`);
+// The command-line tools can't log in with an OAuth access token, and the Hugging Face migrator
+// only takes a username and password so far
+const isUnavailable = (feature: string, allowsCertificate = true): boolean => {
+  const reason = passwordOnlyReason(getActiveConnection(), feature, allowsCertificate);
+  if (reason) {
+    vscode.window.showInformationMessage(reason);
     return true;
   }
   return false;
@@ -791,6 +792,9 @@ context.subscriptions.push(disposable);
     vscode.commands.registerCommand(
       Commands.dataExport,
       async () => {
+        if (isUnavailable("Data Export")) {
+          return;
+        }
         await dataExport(context);
       }
     )
@@ -800,6 +804,9 @@ context.subscriptions.push(disposable);
     vscode.commands.registerCommand(
       Commands.mdbMigrate,
       async () => {
+        if (isUnavailable("MongoDB migration")) {
+          return;
+        }
         await mdbMigrate(context);
       }
     )
@@ -809,6 +816,9 @@ context.subscriptions.push(disposable);
     vscode.commands.registerCommand(
       Commands.dynamodbMigrate,
       async () => {
+        if (isUnavailable("DynamoDB migration")) {
+          return;
+        }
         await dynamodbMigrate(context);
       }
     )
@@ -818,7 +828,7 @@ context.subscriptions.push(disposable);
     vscode.commands.registerCommand(
       Commands.huggingFaceMigrate,
       async () => {
-        if (isUnavailableWithCertificate("Hugging Face migration")) {
+        if (isUnavailable("Hugging Face migration", false)) {
           return;
         }
         await huggingFaceMigrate();
@@ -830,6 +840,9 @@ context.subscriptions.push(disposable);
     vscode.commands.registerCommand(
       Commands.dataImport,
       async () => {
+        if (isUnavailable("Data Import")) {
+          return;
+        }
         await new DataImport().dataImport(context);
       }
     )

@@ -5,7 +5,7 @@ import { logger } from "../logger/logger";
 import { IConnection } from "../types/IConnection";
 import { CBTools, Type } from "../util/DependencyDownloaderUtils/CBTool";
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth } from "../util/connectionAuth";
+import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export interface ICBImportData {
     bucket: string;
@@ -26,6 +26,11 @@ export class CBImport {
     static async import(importData: ICBImportData, context: vscode.ExtensionContext): Promise<void> {
         const connection = getActiveConnection();
         if(!connection){
+            return;
+        }
+        const unavailable = passwordOnlyReason(connection, "Data Import");
+        if (unavailable) {
+            vscode.window.showInformationMessage(unavailable);
             return;
         }
 

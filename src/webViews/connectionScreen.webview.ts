@@ -19,7 +19,10 @@ const escapeAttribute = (value: unknown): string =>
     String(value ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export const getClusterConnectingFormView = (message: any) => {
-    const useCertificate = message?.authType === "certificate";
+    const authType = message?.authType === "certificate" || message?.authType === "jwt" ? message.authType : "password";
+    const useCertificate = authType === "certificate";
+    const useJwt = authType === "jwt";
+    const targetParameter = message?.oauthTargetParameter === "audience" || message?.oauthTargetParameter === "resource" ? message.oauthTargetParameter : "";
     // @ts-ignore
     return /*HTML*/`
     <!DOCTYPE html>
@@ -148,6 +151,20 @@ export const getClusterConnectingFormView = (message: any) => {
             .error-message {
                 color: red;
             }
+
+            .hint {
+                display: block;
+                opacity: 0.8;
+                font-size: 0.9em;
+                margin-top: 2px;
+            }
+
+            select {
+                padding: var(--input-padding-vertical) var(--input-padding-horizontal);
+                color: var(--vscode-dropdown-foreground);
+                background-color: var(--vscode-dropdown-background);
+                border: 1px solid var(--vscode-dropdown-border);
+            }
     
             input::placeholder,
             textarea::placeholder {
@@ -260,12 +277,16 @@ export const getClusterConnectingFormView = (message: any) => {
                     <br />
                     <label>Authentication</label><br>
                     <div class="secure-box">
-                        <input type="radio" id="authPassword" name="authType" value="password" ${useCertificate ? '' : 'checked'} onchange="updateAuthFields()">
+                        <input type="radio" id="authPassword" name="authType" value="password" ${authType === "password" ? 'checked' : ''} onchange="updateAuthFields()">
                         <label for="authPassword">Username and password</label>
                     </div>
                     <div class="secure-box">
                         <input type="radio" id="authCertificate" name="authType" value="certificate" ${useCertificate ? 'checked' : ''} onchange="updateAuthFields()">
                         <label for="authCertificate">Client certificate</label>
+                    </div>
+                    <div class="secure-box">
+                        <input type="radio" id="authJwt" name="authType" value="jwt" ${useJwt ? 'checked' : ''} onchange="updateAuthFields()">
+                        <label for="authJwt">OAuth 2.0 (JWT)</label>
                     </div>
                     <br />
                     <div id="certificateFields" style="display: ${useCertificate ? 'block' : 'none'}">
@@ -282,7 +303,50 @@ export const getClusterConnectingFormView = (message: any) => {
                         <button type="button" class="redButton" onclick="browseFile('caPath')">Browse</button>
                         <br /><br />
                     </div>
-                    <div id="passwordFields" style="display: ${useCertificate ? 'none' : 'block'}">
+                    <div id="jwtFields" style="display: ${useJwt ? 'block' : 'none'}">
+                        <p class="hint">The extension gets an access token from your identity provider with the client credentials grant and renews it automatically. The cluster must trust the token's issuer and map its subject to a user with roles.</p>
+                        <label for="oauthTokenEndpoint">Token endpoint</label><br>
+                        <input type="text" id="oauthTokenEndpoint" placeholder="https://login.example.com/oauth2/token" value="${escapeAttribute(message?.oauthTokenEndpoint)}" />
+                        <span class="hint">The identity provider's HTTPS token endpoint (token_endpoint in its OpenID Connect discovery document). For Auth0: https://&lt;tenant-domain&gt;/oauth/token</span>
+                        <span id="oauthTokenEndpointErr" class="error-message"></span><br /><br />
+                        <label for="oauthClientId">Client ID</label><br>
+                        <input type="text" id="oauthClientId" placeholder="Client ID of an application allowed to use the client credentials grant" value="${escapeAttribute(message?.oauthClientId)}" />
+                        <span id="oauthClientIdErr" class="error-message"></span><br /><br />
+                        <label for="oauthClientSecret">Client secret</label><br>
+                        <input type="password" id="oauthClientSecret" placeholder="Client secret" value="${escapeAttribute(message?.oauthClientSecret)}" />
+                        <span class="hint">Stored in VS Code's secret storage.</span>
+                        <span id="oauthClientSecretErr" class="error-message"></span><br /><br />
+                        <label for="oauthCaPath">CA certificate to trust the cluster (PEM, optional)</label><br>
+                        <input type="text" id="oauthCaPath" placeholder="Not needed for a cluster with a publicly trusted certificate" value="${escapeAttribute(useJwt ? message?.caPath : "")}" />
+                        <button type="button" class="redButton" onclick="browseFile('oauthCaPath')">Browse</button>
+                        <br /><br />
+                        <details ${message?.oauthScope || targetParameter || message?.oauthClientAuthMethod === "client_secret_post" ? 'open' : ''}>
+                            <summary>OAuth request options</summary>
+                            <label for="oauthClientAuthMethod">Client authentication</label><br>
+                            <select id="oauthClientAuthMethod">
+                                <option value="client_secret_basic" ${message?.oauthClientAuthMethod === "client_secret_post" ? '' : 'selected'}>HTTP Basic (client_secret_basic)</option>
+                                <option value="client_secret_post" ${message?.oauthClientAuthMethod === "client_secret_post" ? 'selected' : ''}>Request body (client_secret_post)</option>
+                            </select>
+                            <span class="hint">Match the token endpoint authentication method configured for your OAuth client.</span><br />
+                            <label for="oauthScope">Scopes</label><br>
+                            <input type="text" id="oauthScope" placeholder="Space-separated, if your provider requires them" value="${escapeAttribute(message?.oauthScope)}" />
+                            <br />
+                            <label for="oauthTargetParameter">Target parameter</label><br>
+                            <select id="oauthTargetParameter" onchange="updateTargetField()">
+                                <option value="" ${targetParameter ? '' : 'selected'}>None</option>
+                                <option value="audience" ${targetParameter === "audience" ? 'selected' : ''}>audience</option>
+                                <option value="resource" ${targetParameter === "resource" ? 'selected' : ''}>resource</option>
+                            </select>
+                            <span class="hint">Auth0 uses audience for the API identifier; some providers use resource for a resource URI.</span><br />
+                            <div id="oauthTargetValueRow" style="display: ${targetParameter ? 'block' : 'none'}">
+                                <label for="oauthTargetValue" id="oauthTargetValueLabel">${targetParameter === "resource" ? 'Resource URI' : 'Audience'}</label><br>
+                                <input type="text" id="oauthTargetValue" placeholder="Must match the token audience the cluster expects" value="${escapeAttribute(message?.oauthTargetValue)}" />
+                                <span id="oauthTargetValueErr" class="error-message"></span>
+                            </div>
+                        </details>
+                        <br />
+                    </div>
+                    <div id="passwordFields" style="display: ${authType === "password" ? 'block' : 'none'}">
                     <label for="url">Username</label><br>
                     <input type="text" id="username" name="username" placeholder="Username" value=${message?.username
                         ?? "Administrator" } />
@@ -391,23 +455,49 @@ export const getClusterConnectingFormView = (message: any) => {
                 return document.getElementById("authCertificate").checked;
             }
 
-            // Certificate login needs TLS, so the secure connection box is forced on
+            function isJwtAuth() {
+                return document.getElementById("authJwt").checked;
+            }
+
+            // Certificate and OAuth login need TLS, so the secure connection box is forced on
             function updateAuthFields() {
                 const useCertificate = isCertificateAuth();
+                const useJwt = isJwtAuth();
                 document.getElementById("certificateFields").style.display = useCertificate ? "block" : "none";
-                document.getElementById("passwordFields").style.display = useCertificate ? "none" : "block";
-                if (useCertificate) {
+                document.getElementById("jwtFields").style.display = useJwt ? "block" : "none";
+                document.getElementById("passwordFields").style.display = useCertificate || useJwt ? "none" : "block";
+                if (useCertificate || useJwt) {
                     secureCheck.checked = true;
                 }
-                secureCheck.disabled = useCertificate;
+                secureCheck.disabled = useCertificate || useJwt;
             }
             updateAuthFields();
+
+            function updateTargetField() {
+                const target = document.getElementById("oauthTargetParameter").value;
+                document.getElementById("oauthTargetValueRow").style.display = target ? "block" : "none";
+                document.getElementById("oauthTargetValueLabel").textContent = target === "resource" ? "Resource URI" : "Audience";
+            }
 
             function browseFile(field) {
                 vscode.postMessage({ command: 'browseFile', field: field });
             }
 
             function getCertificateFields() {
+                if (isJwtAuth()) {
+                    const target = document.getElementById('oauthTargetParameter').value;
+                    return {
+                        authType: 'jwt',
+                        caPath: document.getElementById('oauthCaPath').value.trim(),
+                        oauthTokenEndpoint: document.getElementById('oauthTokenEndpoint').value.trim(),
+                        oauthClientId: document.getElementById('oauthClientId').value.trim(),
+                        oauthClientSecret: document.getElementById('oauthClientSecret').value,
+                        oauthClientAuthMethod: document.getElementById('oauthClientAuthMethod').value,
+                        oauthScope: document.getElementById('oauthScope').value.trim(),
+                        oauthTargetParameter: target,
+                        oauthTargetValue: target ? document.getElementById('oauthTargetValue').value.trim() : '',
+                    };
+                }
                 return {
                     authType: isCertificateAuth() ? 'certificate' : 'password',
                     certificatePath: document.getElementById('certificatePath').value.trim(),
@@ -427,7 +517,18 @@ export const getClusterConnectingFormView = (message: any) => {
                     document.getElementById('urlErr').innerHTML = 'Cluster Connection URL is required';
                     err = true;
                 }
-                if (isCertificateAuth()) {
+                if (isJwtAuth()) {
+                    const oauth = getCertificateFields();
+                    // No regex here: backslashes inside this template string would be lost
+                    const endpointOk = oauth.oauthTokenEndpoint.toLowerCase().startsWith('https://') && oauth.oauthTokenEndpoint.indexOf(' ') === -1;
+                    document.getElementById('oauthTokenEndpointErr').innerHTML = oauth.oauthTokenEndpoint ? (endpointOk ? '' : 'Token endpoint must be an https:// URL') : 'Token endpoint is required';
+                    document.getElementById('oauthClientIdErr').innerHTML = oauth.oauthClientId ? '' : 'Client ID is required';
+                    document.getElementById('oauthClientSecretErr').innerHTML = oauth.oauthClientSecret ? '' : 'Client secret is required';
+                    document.getElementById('oauthTargetValueErr').innerHTML = oauth.oauthTargetParameter && !oauth.oauthTargetValue ? 'Enter the ' + oauth.oauthTargetParameter + ' value' : '';
+                    if (!endpointOk || !oauth.oauthClientId || !oauth.oauthClientSecret || (oauth.oauthTargetParameter && !oauth.oauthTargetValue)) {
+                        err = true;
+                    }
+                } else if (isCertificateAuth()) {
                     const certificate = getCertificateFields();
                     document.getElementById('certificatePathErr').innerHTML = certificate.certificatePath ? '' : 'Client certificate is required';
                     document.getElementById('keyPathErr').innerHTML = certificate.keyPath ? '' : 'Private key is required';

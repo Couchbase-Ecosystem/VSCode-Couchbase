@@ -1,6 +1,7 @@
 import axios from "axios";
 import { IConnection } from "../../types/IConnection";
-import { CouchbaseRestAPI } from "./CouchbaseRestAPI";
+import { CouchbaseRestAPI, WHOAMI_TIMEOUT_MS } from "./CouchbaseRestAPI";
+import { getServerURL } from "./NSLookup";
 
 jest.mock("axios");
 jest.mock("./NSLookup", () => ({
@@ -86,5 +87,40 @@ describe("CouchbaseRestAPI.getKVDocumentCount", () => {
 
         expect(counts.size).toBe(0);
         expect(mockedPost).not.toHaveBeenCalled();
+    });
+});
+
+describe("CouchbaseRestAPI.getWhoAmI", () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        jest.useFakeTimers();
+        mockSecretGet.mockResolvedValue("password");
+    });
+    afterEach(() => jest.useRealTimers());
+
+    // Only used to explain a failed connection, so a stalled management port must not hold up the error
+    it("gives up after a fixed time and does not follow redirects", async () => {
+        (axios.get as jest.Mock).mockResolvedValue({ data: { id: "Administrator", domain: "admin", roles: [] } });
+
+        const whoAmI = await new CouchbaseRestAPI(connection(true)).getWhoAmI();
+
+        expect(whoAmI?.id).toBe("Administrator");
+        const [url, options] = (axios.get as jest.Mock).mock.calls[0];
+        expect(url).toBe("https://node1.example.com:18091/whoami");
+        expect(options.maxRedirects).toBe(0);
+        expect(options.timeout).toBeGreaterThan(0);
+        expect(options.timeout).toBeLessThanOrEqual(WHOAMI_TIMEOUT_MS);
+        expect(WHOAMI_TIMEOUT_MS).toBe(10000);
+    });
+
+    it("gives up after the same time when finding the server (DNS) hangs", async () => {
+        (getServerURL as jest.Mock).mockReturnValueOnce(new Promise(() => undefined));
+
+        const whoAmI = new CouchbaseRestAPI(connection(true)).getWhoAmI();
+        const failed = expect(whoAmI).rejects.toThrow("/whoami did not answer within 10 seconds");
+        await jest.advanceTimersByTimeAsync(WHOAMI_TIMEOUT_MS);
+
+        await failed;
+        expect(axios.get).not.toHaveBeenCalled();
     });
 });

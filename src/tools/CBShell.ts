@@ -4,13 +4,13 @@ import { SecretService } from '../util/secretService';
 import { Constants } from '../util/constants';
 import { getConnectionId } from '../util/connections';
 import { CBTools, Type } from '../util/DependencyDownloaderUtils/CBTool';
-import { isCertificateAuth } from "../util/connectionAuth";
+import { passwordOnlyReason } from "../util/connectionAuth";
 
 
 export class CBShell {
     private static instance: CBShell | undefined;
     private terminal: vscode.Terminal | undefined;
-    private certificateNoticeShown = false;
+    private readonly noticesShown = new Set<string>();
     private context: vscode.ExtensionContext | undefined;
 
     private constructor(context?: vscode.ExtensionContext) {
@@ -23,13 +23,16 @@ export class CBShell {
             if(context){
                 this.context = context;
             }
-            if (isCertificateAuth(connection)) {
-                // Don't leave the previous password connection's password in new terminals
+            const unavailable = passwordOnlyReason(connection, "Couchbase Shell", false);
+            if (unavailable) {
+                // Don't leave the previous password connection's password in new terminals.
+                // Couchbase Shell has no way to log in with a client certificate or an OAuth access token,
+                // and an OAuth connection's stored secret is the OAuth client secret, not a database password.
                 this.context?.environmentVariableCollection.replace('CB_PASSWORD', '');
-                // Couchbase Shell has no way to log in with a client certificate
-                if (!this.certificateNoticeShown) {
-                    this.certificateNoticeShown = true;
-                    vscode.window.showInformationMessage("Couchbase Shell is not available yet for connections that use certificate login.");
+                // Each reason once per session, not on every connection change
+                if (!this.noticesShown.has(unavailable)) {
+                    this.noticesShown.add(unavailable);
+                    vscode.window.showInformationMessage(unavailable);
                 }
                 return undefined;
             }

@@ -23,6 +23,7 @@ import InformationNode from "./InformationNode";
 import { logger } from "../logger/logger";
 import { getActiveConnection } from "../util/connections";
 import { CacheService } from "../../src/util/cacheService/cacheService"
+import { jwtPermissionMessage } from "../util/permissionErrors";
 
 export class BucketNode implements INode {
   constructor(
@@ -84,7 +85,7 @@ export class BucketNode implements INode {
       } catch (err: any) {
         logger.error("Failed to load Scopes");
         logger.debug(err);
-        throw new Error(err);
+        throw new Error(jwtPermissionMessage(getActiveConnection(), err) ?? err);
       }
     }
     if (nodes.length === 0) {

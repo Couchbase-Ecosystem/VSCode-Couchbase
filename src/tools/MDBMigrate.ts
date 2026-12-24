@@ -3,7 +3,7 @@ import { getActiveConnection, getConnectionId } from "../util/connections";
 import { Constants } from "../util/constants";
 import * as vscode from "vscode";
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth } from "../util/connectionAuth";
+import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export class MDBToCB {
     static async export(
@@ -16,6 +16,11 @@ export class MDBToCB {
     ): Promise<void> {
         const connection = getActiveConnection();
         if (!connection) {
+            return;
+        }
+        const unavailable = passwordOnlyReason(connection, "MongoDB migration");
+        if (unavailable) {
+            vscode.window.showInformationMessage(unavailable);
             return;
         }
 

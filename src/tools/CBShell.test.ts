@@ -21,6 +21,7 @@ jest.mock("../util/secretService", () => ({ SecretService: { getInstance: () => 
 jest.mock("../util/DependencyDownloaderUtils/CBTool", () => ({ CBTools: { getTool: () => ({ path: "/tools/cbsh" }) }, Type: {} }));
 
 const certificateConnection = { url: "couchbases://localhost", username: "vscode-cert-user", connectionIdentifier: "c", isSecure: true, authType: "certificate" } as IConnection;
+const jwtConnection = { url: "couchbases://localhost", username: "my-client", connectionIdentifier: "j", isSecure: true, authType: "jwt" } as IConnection;
 const passwordConnection = { url: "couchbase://localhost", username: "Administrator", connectionIdentifier: "p", isSecure: false } as IConnection;
 
 const mockEnvironment = { replace: jest.fn() };
@@ -54,5 +55,17 @@ describe("Couchbase Shell", () => {
 
         expect(vscode.window.createTerminal).toHaveBeenCalledWith({ name: "CBShell" });
         expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    });
+
+    it("never puts an OAuth connection's client secret into CB_PASSWORD, and says why it can't open", async () => {
+        await mockListeners.changed!(passwordConnection);
+        jest.clearAllMocks();
+
+        // The secret store holds the OAuth client secret for this connection
+        await mockListeners.changed!(jwtConnection);
+
+        expect(mockEnvironment.replace.mock.calls).toEqual([["CB_PASSWORD", ""]]);
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("OAuth 2.0 (JWT)"));
+        expect(vscode.window.createTerminal).not.toHaveBeenCalled();
     });
 });
