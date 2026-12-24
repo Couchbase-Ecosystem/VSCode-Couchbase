@@ -1,9 +1,11 @@
 # Change Log
 
-## [v3.2.0]
+## [v3.3.0]
 - Add OAuth 2.0 (JWT) login for Couchbase Server 8.5 and later: the extension gets an access token from your identity provider with the client credentials grant and renews it on the live connection
 - Test Connection for OAuth connections reports the token, the connection, and the user and roles the cluster maps the token to
 - Update the Couchbase Node.js SDK to 4.8.1 (JWT login needs 4.7 or later)
+
+## [v3.2.0]
 - Add client certificate login for connections (PEM certificate and key, with an optional CA to verify the cluster)
 - Support certificate login in Data Import, Data Export and the MongoDB and DynamoDB migrations
 - Show that the Hugging Face migration and Couchbase Shell are not available yet with certificate login
