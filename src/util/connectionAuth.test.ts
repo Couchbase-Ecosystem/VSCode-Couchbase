@@ -162,11 +162,61 @@ describe("getRestAuth", () => {
             expect(getRestAuth(connection, "secret").httpsAgent.options.rejectUnauthorized).toBe(true);
         }
     });
+
+    it("reuses one agent per set of TLS files, and reads a replaced file again", () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rest-agent-"));
+        try {
+            const ca = path.join(dir, "ca.pem");
+            fs.copyFileSync(certificatePath, ca);
+            const connection = { ...passwordConnection, isSecure: true, caPath: ca };
+            const agent = getRestAuth(connection, "secret").httpsAgent;
+
+            expect(getRestAuth(connection, "other").httpsAgent).toBe(agent);
+            expect(getRestAuth(passwordConnection, "secret").httpsAgent).not.toBe(agent);
+            const later = new Date(Date.now() + 60000);
+            fs.utimesSync(ca, later, later);
+            expect(getRestAuth(connection, "secret").httpsAgent).not.toBe(agent);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe("getTrustedCas", () => {
     it("is only the connection's CA when it has one, like the SDK's trust store", () => {
         expect(getTrustedCas({ caPath: certificatePath }).map(String)).toEqual([fs.readFileSync(certificatePath, "utf8")]);
+    });
+
+    // A fresh copy of connectionAuth, which builds its default CA list once, with tls.getCACertificates replaced
+    const freshGetTrustedCas = (getCACertificates?: (type: string) => string[]): typeof getTrustedCas => {
+        let fresh: typeof getTrustedCas | undefined;
+        jest.isolateModules(() => {
+            jest.doMock("tls", () => ({ ...jest.requireActual("tls"), getCACertificates }));
+            fresh = require("./connectionAuth").getTrustedCas;
+        });
+        jest.dontMock("tls");
+        return fresh!;
+    };
+
+    it("uses Node.js's default CAs, which include NODE_EXTRA_CA_CERTS, and the system's CAs", () => {
+        const cas = freshGetTrustedCas((type) => [type === "default" ? "EXTRA-CA" : "SYSTEM-CA"])({});
+        expect(cas).toEqual(expect.arrayContaining(["EXTRA-CA", "SYSTEM-CA", CAPELLA_ROOT_CA]));
+    });
+
+    it("reads NODE_EXTRA_CA_CERTS itself on Node.js versions that can't list the default CAs", () => {
+        const previous = process.env.NODE_EXTRA_CA_CERTS;
+        process.env.NODE_EXTRA_CA_CERTS = certificatePath;
+        try {
+            const cas = freshGetTrustedCas(undefined)({}).map((ca) => ca.toString().trim());
+            expect(cas).toContain(fs.readFileSync(certificatePath, "utf8").trim());
+            expect(cas).toEqual(expect.arrayContaining(tls.rootCertificates.map((ca) => ca.trim())));
+        } finally {
+            if (previous === undefined) {
+                delete process.env.NODE_EXTRA_CA_CERTS;
+            } else {
+                process.env.NODE_EXTRA_CA_CERTS = previous;
+            }
+        }
     });
 
     it("lists each CA once", () => {

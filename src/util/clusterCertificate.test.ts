@@ -13,7 +13,8 @@ import { UntrustedCertificateError, getCertificateErrorCode, getRestAuth } from 
 jest.mock("couchbase", () => ({ CertificateAuthenticator: class {}, JwtAuthenticator: class {} }));
 // NSLookup reads the cluster overview from VS Code's memory; the check only needs the host
 jest.mock("./apis/NSLookup", () => ({
-    getServerURL: async (url: string) => [url.replace(/^couchbases?:\/\//, "")],
+    // A host named slow-dns never resolves, like a DNS server that doesn't answer
+    getServerURL: (url: string) => url.includes("slow-dns") ? new Promise(() => undefined) : Promise.resolve([url.replace(/^couchbases?:\/\//, "")]),
 }));
 
 const fixture = (name: string) => path.join(__dirname, "testFixtures", "tls", name);
@@ -65,6 +66,7 @@ describe("getFirstEndpoint", () => {
 
     it("handles IPv6 addresses", () => {
         expect(getFirstEndpoint("[::1]:11207")).toEqual({ host: "::1", port: 11207 });
+        expect(getFirstEndpoint("couchbases://[::1]:18091,[::2]")).toEqual({ host: "::1", port: 18091 });
         expect(getFirstEndpoint("[fe80::1]")).toEqual({ host: "fe80::1", port: 11207 });
         expect(getFirstEndpoint("::1")).toEqual({ host: "::1", port: 11207 });
     });
@@ -139,6 +141,34 @@ describe("checkClusterCertificate", () => {
         } finally {
             sockets.forEach((socket) => socket.destroy());
             await close(silent);
+        }
+    });
+
+    it("counts the DNS lookup in the timeout", async () => {
+        const started = Date.now();
+        await expect(checkClusterCertificate({ ...passwordConnection(), url: "couchbases://slow-dns.example" }, 200)).resolves.toBeUndefined();
+        expect(Date.now() - started).toBeLessThan(3000);
+    });
+
+    it("gives up at the timeout even when the cluster keeps sending a byte now and then", async () => {
+        const sockets: net.Socket[] = [];
+        const timers: NodeJS.Timeout[] = [];
+        const trickle = net.createServer((socket) => {
+            sockets.push(socket);
+            socket.on("error", () => undefined);
+            // A TLS record header that announces 16 KB, then one byte every 50 ms: the record never completes
+            socket.write(Buffer.from([0x16, 0x03, 0x03, 0x3f, 0xff]));
+            timers.push(setInterval(() => socket.write(Buffer.from([0])), 50));
+        });
+        const tricklePort = await listen(trickle);
+        try {
+            const started = Date.now();
+            await expect(checkClusterCertificate({ ...passwordConnection(), url: `couchbases://127.0.0.1:${tricklePort}` }, 300)).resolves.toBeUndefined();
+            expect(Date.now() - started).toBeLessThan(3000);
+        } finally {
+            timers.forEach((timer) => clearInterval(timer));
+            sockets.forEach((socket) => socket.destroy());
+            await close(trickle);
         }
     });
 });

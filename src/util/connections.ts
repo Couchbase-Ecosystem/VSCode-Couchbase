@@ -302,7 +302,9 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
           currentPanel.webview.postMessage({ command: 'testConnectionResult', result });
           return;
         }
-        const passwordCaPath = isSecure ? (message.caPath || undefined) : undefined;
+        // A couchbases:// URL means TLS even when the secure box is not ticked: never test it without TLS
+        const secure = Boolean(isSecure) || /^couchbases:\/\//i.test(String(connectionUrl).trim());
+        const passwordCaPath = secure ? (message.caPath || undefined) : undefined;
         const passwordCaError = validateCaFile(passwordCaPath);
         if (passwordCaError) {
           currentPanel.webview.postMessage({ command: 'testConnectionResult', result: '[ERRO]: ' + passwordCaError });
@@ -310,12 +312,12 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         }
         if(bucketName === "") {
         try {
-          const host = String(connectionUrl).replace(/^couchbases?:\/\//, '');
+          const host = String(connectionUrl).trim().replace(/^couchbases?:\/\//i, '');
           const testConnection: IConnection = {
-            url: (isSecure ? Constants.prefixSecureURL : Constants.prefixURL) + host,
+            url: (secure ? Constants.prefixSecureURL : Constants.prefixURL) + host,
             username,
             connectionIdentifier: '',
-            isSecure,
+            isSecure: secure,
             caPath: passwordCaPath,
           };
           await checkClusterCertificate(testConnection);
@@ -338,7 +340,7 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
 
         await SdkDoctorRunner.run(
             connectionUrl,
-            isSecure,
+            secure,
             bucketName,
             username,
             password,
@@ -423,12 +425,15 @@ async function chooseCaCertificate(connection: IConnection): Promise<void> {
   if (!connections || !connections[id]) {
     return;
   }
-  const updated: IConnection = { ...connections[id], caPath };
-  connections[id] = updated;
-  await Global.state.update(Constants.connectionKeys, connections);
+  // saveConnection keeps only the saved fields: the saved object can be the live one, with its cluster attached
+  await saveConnection({ ...connections[id], caPath });
   logger.info(`Saved a CA certificate for the connection ${connection.connectionIdentifier}`);
+  const updated = getConnections()?.[id];
   // A copy: useConnection attaches the live cluster, which must not end up in the saved connections
-  if (await useConnection({ ...updated })) {
+  if (updated && await useConnection({ ...updated })) {
+    // As the Connect command does: search uses the overview's node list. Loaded here because that module imports this one
+    const { getClusterOverviewData } = await import("./OverviewClusterUtils/getOverviewClusterData");
+    await getClusterOverviewData(true);
     await vscode.commands.executeCommand('vscode-couchbase.refreshConnection');
   }
 }

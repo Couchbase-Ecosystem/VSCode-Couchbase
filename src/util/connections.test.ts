@@ -52,6 +52,8 @@ const mockCheckCertificate = jest.fn(async (_connection: unknown) => undefined a
 jest.mock("./clusterCertificate", () => ({ checkClusterCertificate: (connection: unknown) => mockCheckCertificate(connection) }));
 jest.mock("./events/connectionEvents", () => ({ __esModule: true, default: { emitConnectionChanged: jest.fn() } }));
 jest.mock("../tools/SDKDocterRunner", () => ({ SdkDoctorRunner: { run: jest.fn() } }));
+const mockOverview = jest.fn(async (_refresh?: boolean) => ({}));
+jest.mock("./OverviewClusterUtils/getOverviewClusterData", () => ({ getClusterOverviewData: (refresh?: boolean) => mockOverview(refresh) }));
 
 const fixture = (name: string) => path.join(__dirname, "testFixtures", name);
 const mockedConnect = connect as jest.Mock;
@@ -242,6 +244,23 @@ describe("password connections and the cluster's TLS certificate", () => {
         expect(savedConnections()[passwordId]).toEqual({ ...saved, caPath });
         expect(mockedConnect).toHaveBeenCalledTimes(1);
         expect(mockedConnect.mock.calls[0][1].security).toEqual({ trustStorePath: caPath });
+        // As the Connect command does, so search doesn't use the previous cluster's nodes
+        expect(mockOverview).toHaveBeenCalledWith(true);
+    });
+
+    it("saves the chosen CA without the live cluster that the saved connection object can carry", async () => {
+        // The tree hands useConnection the saved object itself, and useConnection attaches the cluster to it
+        const live: any = { url: "couchbases://127.0.0.1", username: "Administrator", connectionIdentifier: "old", isSecure: true, cluster: { live: true }, services: ["kv"] };
+        store.set(Constants.connectionKeys, { [passwordId]: live });
+        mockCheckCertificate.mockRejectedValueOnce(untrusted());
+        mockedError.mockResolvedValueOnce("Choose CA Certificate...");
+        (vscode.window.showOpenDialog as jest.Mock).mockResolvedValueOnce([{ fsPath: caPath }]);
+        mockedConnect.mockResolvedValue({});
+
+        await useConnection(live);
+        await settle();
+
+        expect(savedConnections()[passwordId]).toEqual({ url: live.url, username: "Administrator", connectionIdentifier: "old", isSecure: true, caPath });
     });
 
     it("offers 'Update and Connect' to add a CA to a saved password connection, and restores it if that fails", async () => {
@@ -275,5 +294,14 @@ describe("password connections and the cluster's TLS certificate", () => {
         mockCheckCertificate.mockRejectedValueOnce(untrusted());
         await mockPanel.onMessage!({ command: "testConnection", connectionUrl: "127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "", isSecure: true, authType: "password", caPath: "" });
         expect(panel.webview.postMessage).toHaveBeenLastCalledWith({ command: "testConnectionResult", result: expect.stringMatching(/^\[ERRO\]: Connection Failed .*add the cluster's CA certificate/) });
+    });
+
+    it("Test Connection keeps TLS for a couchbases:// URL when the secure box is not ticked", async () => {
+        mockedConnect.mockResolvedValue({ close: jest.fn().mockResolvedValue(undefined) });
+
+        await mockPanel.onMessage!({ command: "testConnection", connectionUrl: " couchbases://127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "", isSecure: false, authType: "password", caPath });
+
+        expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ isSecure: true, caPath }));
+        expect(mockedConnect).toHaveBeenCalledWith("couchbases://127.0.0.1", expect.objectContaining({ security: { trustStorePath: caPath } }));
     });
 });

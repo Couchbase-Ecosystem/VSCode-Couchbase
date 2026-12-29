@@ -36,14 +36,29 @@ export async function checkClusterCertificate(connection: IConnection, timeoutMs
     if (!connection.isSecure) {
         return;
     }
+    // One deadline for the DNS lookup and the handshake together
+    const deadline = Date.now() + timeoutMs;
     // Resolves Capella's DNS SRV records like the REST calls do
-    const { host, port } = getFirstEndpoint((await getServerURL(connection.url))[0]);
+    let lookupTimer: NodeJS.Timeout | undefined;
+    const servers = await Promise.race([
+        getServerURL(connection.url),
+        new Promise<undefined>((resolve) => { lookupTimer = setTimeout(() => resolve(undefined), timeoutMs); }),
+    ]);
+    clearTimeout(lookupTimer);
+    const remainingMs = deadline - Date.now();
+    if (!servers || remainingMs <= 0) {
+        // The lookup took too long: the SDK reports that
+        return;
+    }
+    const { host, port } = getFirstEndpoint(servers[0]);
     const options = getTlsOptions(connection);
     await new Promise<void>((resolve, reject) => {
         let settled = false;
+        let timer: NodeJS.Timeout | undefined;
         const finish = (err?: Error) => {
             if (!settled) {
                 settled = true;
+                clearTimeout(timer);
                 socket?.destroy();
                 err ? reject(err) : resolve();
             }
@@ -63,9 +78,11 @@ export async function checkClusterCertificate(connection: IConnection, timeoutMs
             resolve();
             return;
         }
-        socket.setTimeout(timeoutMs, () => finish());
+        // A deadline for the whole check, not an idle timeout: a server that trickles bytes can't keep it waiting
+        timer = setTimeout(() => finish(), remainingMs);
         socket.once("secureConnect", () => finish());
-        socket.once("error", (err) => {
+        // on, not once: an error after the first must not go unhandled
+        socket.on("error", (err) => {
             const code = getCertificateErrorCode(err);
             finish(code ? new UntrustedCertificateError(code, untrustedCertificateMessage(connection, code, host)) : undefined);
         });

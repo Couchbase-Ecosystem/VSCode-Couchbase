@@ -42,25 +42,41 @@ export const CAPELLA_ROOT_CA = [
     "",
 ].join("\n");
 
+const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
+
+// The same for every connection and slow to build, so built once
+let defaultTrustedCas: string[] | undefined;
+
+/** Node.js's default CAs (bundled Mozilla CAs and NODE_EXTRA_CA_CERTS), the system's CAs and Capella's root CA. */
+const getDefaultTrustedCas = (): string[] => {
+    if (!defaultTrustedCas) {
+        // tls.getCACertificates exists from Node.js 22.15 (VS Code's Electron)
+        const getCACertificates = (tls as { getCACertificates?: (type: string) => string[] }).getCACertificates;
+        let nodeCas: string[] = [...tls.rootCertificates];
+        let systemCas: string[] = [];
+        try {
+            if (getCACertificates) {
+                // "default" adds NODE_EXTRA_CA_CERTS to the bundled CAs; tls.rootCertificates leaves them out
+                nodeCas = getCACertificates("default");
+                systemCas = getCACertificates("system");
+            } else if (process.env.NODE_EXTRA_CA_CERTS) {
+                nodeCas.push(...(fs.readFileSync(process.env.NODE_EXTRA_CA_CERTS, "utf8").match(PEM_CERTIFICATE) ?? []));
+            }
+        } catch {
+            // keep the CAs read so far
+        }
+        defaultTrustedCas = [...new Set([...nodeCas, ...systemCas, CAPELLA_ROOT_CA])];
+    }
+    return defaultTrustedCas;
+};
+
 /**
  * The CAs that verify the cluster's TLS certificate, the same ones the SDK uses: only the connection's
- * CA file when it has one, otherwise the system's CAs (where Node.js can read them), Node.js's bundled
- * Mozilla CAs and Capella's root CA.
+ * CA file when it has one, otherwise Node.js's default CAs (bundled Mozilla CAs and NODE_EXTRA_CA_CERTS),
+ * the system's CAs (where Node.js can read them) and Capella's root CA.
  */
-export const getTrustedCas = (connection: Pick<IConnection, "caPath">): (string | Buffer)[] => {
-    if (connection.caPath) {
-        return [fs.readFileSync(connection.caPath)];
-    }
-    // tls.getCACertificates exists from Node.js 22.15 (VS Code's Electron); older Node.js only has the bundled CAs
-    const getCACertificates = (tls as { getCACertificates?: (type: string) => string[] }).getCACertificates;
-    let systemCas: string[] = [];
-    try {
-        systemCas = getCACertificates ? getCACertificates("system") : [];
-    } catch {
-        // keep the bundled CAs
-    }
-    return [...new Set([...tls.rootCertificates, ...systemCas, CAPELLA_ROOT_CA])];
-};
+export const getTrustedCas = (connection: Pick<IConnection, "caPath">): (string | Buffer)[] =>
+    connection.caPath ? [fs.readFileSync(connection.caPath)] : getDefaultTrustedCas();
 
 /** The CAs of getTrustedCas as one PEM file's contents, for tools that only take a CA file. */
 export const getTrustedCasPem = (connection: Pick<IConnection, "caPath">): string =>
@@ -160,13 +176,40 @@ export const getConnectOptions = (connection: IConnection, credential?: string):
     };
 };
 
+// Building a TLS context with all the default CAs takes milliseconds, so REST calls share one agent per set of
+// TLS files instead of building it on every call. The files' modification times are in the key, so a replaced
+// CA, certificate or key file is read again.
+const restAgents = new Map<string, https.Agent>();
+const MAX_REST_AGENTS = 20;
+
+const getRestAgent = (connection: IConnection): https.Agent => {
+    const files = [connection.caPath, ...(isCertificateAuth(connection) ? [connection.certificatePath, connection.keyPath] : [])];
+    const key = files.map((file) => (file ? `${file}@${fs.statSync(file).mtimeMs}` : "")).join("|");
+    let agent = restAgents.get(key);
+    if (!agent) {
+        const options = getTlsOptions(connection);
+        let secureContext: tls.SecureContext | undefined;
+        try {
+            secureContext = tls.createSecureContext(options);
+        } catch {
+            // TLS files Node.js can't use (such as a key that doesn't match its certificate): the request reports that, as before
+        }
+        agent = new https.Agent({ ...options, ...(secureContext ? { secureContext } : {}) });
+        if (restAgents.size >= MAX_REST_AGENTS) {
+            restAgents.clear();
+        }
+        restAgents.set(key, agent);
+    }
+    return agent;
+};
+
 /**
  * Headers and TLS agent for the cluster's REST APIs. The agent always verifies the cluster's certificate,
  * against the connection's CA when it has one (getTrustedCas). Certificate connections authenticate
  * with the client certificate during the TLS handshake, so they send no Authorization header.
  */
 export const getRestAuth = (connection: IConnection, credential?: string): { headers: Record<string, string>; httpsAgent: https.Agent } => {
-    const httpsAgent = new https.Agent(getTlsOptions(connection));
+    const httpsAgent = getRestAgent(connection);
     if (isJwtAuth(connection)) {
         // Couchbase's HTTP services take the access token as a Bearer token
         return { headers: { Authorization: `Bearer ${credential}` }, httpsAgent };

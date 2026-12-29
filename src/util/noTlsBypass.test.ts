@@ -24,7 +24,6 @@ describe("no TLS verification bypass in the extension's source", () => {
         ["NODE_TLS_REJECT_UNAUTHORIZED assignments", /NODE_TLS_REJECT_UNAUTHORIZED\s*=(?!=)/],
         ["rejectUnauthorized: false", /rejectUnauthorized\s*:\s*false/],
         ["--no-ssl-verify / --cb-no-ssl-verify", /no-ssl-verify/],
-        ["Couchbase Shell --disable-tls for secure connections", /cmd\.push\(\s*["']--disable-tls["']\s*\)/],
     ];
     for (const [label, pattern] of forbidden) {
         it(`has no ${label}`, () => {
@@ -33,4 +32,11 @@ describe("no TLS verification bypass in the extension's source", () => {
             expect(offenders).toEqual([]);
         });
     }
+
+    it("passes Couchbase Shell --disable-tls only from getShellTlsArgs, which keeps it to connections without TLS", () => {
+        const offenders = files.map((file) => path.relative(sourceRoot, file))
+            .filter((file) => /--disable-tls/.test(fs.readFileSync(path.join(sourceRoot, file), "utf8")))
+            .filter((file) => file !== path.join("util", "connectionAuth.ts"));
+        expect(offenders).toEqual([]);
+    });
 });

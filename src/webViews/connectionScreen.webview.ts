@@ -449,7 +449,8 @@ export const getClusterConnectingFormView = (message: any) => {
             const secureCheck = document.getElementById("secureCheck");
     
             urlInput.addEventListener("input", () => {
-                if (urlInput.value.endsWith(".cloud.couchbase.com")) {
+                // Capella needs TLS, and a couchbases:// URL asks for it
+                if (urlInput.value.endsWith(".cloud.couchbase.com") || urlInput.value.trim().toLowerCase().startsWith("couchbases://")) {
                     secureCheck.checked = true;
                     updateCaField();
                 }
@@ -579,7 +580,11 @@ export const getClusterConnectingFormView = (message: any) => {
                 let password = document.getElementById('password').value;
                 let identifier = document.getElementById('connectionIdentifier').value;
                 let checkBox = document.getElementById("secureCheck");
-                if (url.startsWith("couchbase://") || url.startsWith("couchbases://")) {
+                url = url.trim();
+                // A couchbases:// URL means TLS even when the box is not ticked: never connect it without TLS
+                const scheme = url.toLowerCase();
+                const isSecure = checkBox.checked || scheme.startsWith("couchbases://");
+                if (scheme.startsWith("couchbase://") || scheme.startsWith("couchbases://")) {
                     url = url.slice(url.indexOf('//') + 2);
                 }
                 vscode.postMessage({
@@ -588,7 +593,7 @@ export const getClusterConnectingFormView = (message: any) => {
                     username: username,
                     password: password,
                     connectionIdentifier: identifier,
-                    isSecure: checkBox.checked,
+                    isSecure: isSecure,
                     ...getCertificateFields()
                 })
             };
