@@ -310,11 +310,12 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
           currentPanel.webview.postMessage({ command: 'testConnectionResult', result: '[ERRO]: ' + passwordCaError });
           return;
         }
+        // The scheme follows the TLS decision, so SDK Doctor doesn't keep a typed couchbase:// when TLS was asked for
+        const testUrl = (secure ? Constants.prefixSecureURL : Constants.prefixURL) + String(connectionUrl).trim().replace(/^couchbases?:\/\//i, '');
         if(bucketName === "") {
         try {
-          const host = String(connectionUrl).trim().replace(/^couchbases?:\/\//i, '');
           const testConnection: IConnection = {
-            url: (secure ? Constants.prefixSecureURL : Constants.prefixURL) + host,
+            url: testUrl,
             username,
             connectionIdentifier: '',
             isSecure: secure,
@@ -339,7 +340,7 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         const results: string[] = [];
 
         await SdkDoctorRunner.run(
-            connectionUrl,
+            testUrl,
             secure,
             bucketName,
             username,

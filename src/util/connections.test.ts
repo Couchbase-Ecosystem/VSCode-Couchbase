@@ -7,6 +7,7 @@ import { UntrustedCertificateError, untrustedCertificateMessage } from "./connec
 import { Constants } from "./constants";
 import { Global, Memory } from "./util";
 import { IConnection } from "../types/IConnection";
+import { SdkDoctorRunner } from "../tools/SDKDocterRunner";
 
 const mockPanel: { onMessage?: (message: any) => Promise<void>; disposed: number } = { disposed: 0 };
 jest.mock("vscode", () => ({
@@ -303,5 +304,14 @@ describe("password connections and the cluster's TLS certificate", () => {
 
         expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ isSecure: true, caPath }));
         expect(mockedConnect).toHaveBeenCalledWith("couchbases://127.0.0.1", expect.objectContaining({ security: { trustStorePath: caPath } }));
+    });
+
+    it("Test Connection with a bucket gives SDK Doctor a couchbases:// URL when TLS was asked for", async () => {
+        const run = SdkDoctorRunner.run as jest.Mock;
+        run.mockClear();
+
+        await mockPanel.onMessage!({ command: "testConnection", connectionUrl: "couchbase://127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "travel-sample", isSecure: true, authType: "password", caPath });
+
+        expect(run).toHaveBeenCalledWith("couchbases://127.0.0.1", true, "travel-sample", "Administrator", "s3cret", expect.any(Function), caPath);
     });
 });

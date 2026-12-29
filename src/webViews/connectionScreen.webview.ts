@@ -452,8 +452,8 @@ export const getClusterConnectingFormView = (message: any) => {
                 // Capella needs TLS, and a couchbases:// URL asks for it
                 if (urlInput.value.endsWith(".cloud.couchbase.com") || urlInput.value.trim().toLowerCase().startsWith("couchbases://")) {
                     secureCheck.checked = true;
-                    updateCaField();
                 }
+                updateCaField();
             });
 
             function isCertificateAuth() {
@@ -479,8 +479,13 @@ export const getClusterConnectingFormView = (message: any) => {
             }
 
             // The CA verifies the cluster over TLS: certificate login, or a password connection with the secure box ticked
+            // TLS when the box is ticked or the URL asks for it with couchbases://, as Connect and Test Connection decide
+            function usesTls() {
+                return secureCheck.checked || urlInput.value.trim().toLowerCase().startsWith("couchbases://");
+            }
+
             function updateCaField() {
-                const show = isCertificateAuth() || (!isJwtAuth() && secureCheck.checked);
+                const show = isCertificateAuth() || (!isJwtAuth() && usesTls());
                 document.getElementById("caFields").style.display = show ? "block" : "none";
             }
             secureCheck.addEventListener("change", updateCaField);
@@ -517,7 +522,7 @@ export const getClusterConnectingFormView = (message: any) => {
                     certificatePath: document.getElementById('certificatePath').value.trim(),
                     keyPath: document.getElementById('keyPath').value.trim(),
                     // A password connection only uses a CA over TLS
-                    caPath: useCertificate || secureCheck.checked ? document.getElementById('caPath').value.trim() : '',
+                    caPath: useCertificate || usesTls() ? document.getElementById('caPath').value.trim() : '',
                 };
             }
     
@@ -579,11 +584,10 @@ export const getClusterConnectingFormView = (message: any) => {
                 let username = document.getElementById('username').value;
                 let password = document.getElementById('password').value;
                 let identifier = document.getElementById('connectionIdentifier').value;
-                let checkBox = document.getElementById("secureCheck");
                 url = url.trim();
                 // A couchbases:// URL means TLS even when the box is not ticked: never connect it without TLS
+                const isSecure = usesTls();
                 const scheme = url.toLowerCase();
-                const isSecure = checkBox.checked || scheme.startsWith("couchbases://");
                 if (scheme.startsWith("couchbase://") || scheme.startsWith("couchbases://")) {
                     url = url.slice(url.indexOf('//') + 2);
                 }
@@ -608,7 +612,7 @@ export const getClusterConnectingFormView = (message: any) => {
                 const url = document.getElementById('url').value;
                 const username = document.getElementById('username').value;
                 const password = document.getElementById('password').value;
-                const isSecure = document.getElementById('secureCheck').checked;
+                const isSecure = usesTls();
                 vscode.postMessage({
                     command: 'testConnection',
                     bucketName: bucketName,
