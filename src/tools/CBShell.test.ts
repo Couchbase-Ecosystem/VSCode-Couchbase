@@ -2,10 +2,11 @@ import * as vscode from "vscode";
 import { IConnection } from "../types/IConnection";
 
 const mockListeners: { changed?: (connection: IConnection) => Promise<void> } = {};
+const mockSentText: string[] = [];
 jest.mock("vscode", () => ({
     window: {
         createOutputChannel: () => ({ appendLine: jest.fn(), show: jest.fn() }),
-        createTerminal: jest.fn(() => ({ sendText: jest.fn(), dispose: jest.fn() })),
+        createTerminal: jest.fn(() => ({ sendText: (text: string) => mockSentText.push(text), dispose: jest.fn() })),
         showInformationMessage: jest.fn(),
     },
 }));
@@ -31,7 +32,31 @@ describe("Couchbase Shell", () => {
         const { CBShell } = require("./CBShell");
         CBShell.getInstance({ environmentVariableCollection: mockEnvironment });
     });
-    beforeEach(() => jest.clearAllMocks());
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockSentText.length = 0;
+    });
+
+    it("keeps TLS on for a secure password connection and verifies the cluster with its CA", async () => {
+        await mockListeners.changed!({ ...passwordConnection, url: "couchbases://localhost", isSecure: true, caPath: "/certs/cluster ca.pem" });
+
+        expect(mockSentText[0]).toContain('--tls-cert-path "/certs/cluster ca.pem"');
+        // --disable-tls would connect without TLS, sending the password in the clear
+        expect(mockSentText[0]).not.toContain("--disable-tls");
+    });
+
+    it("keeps TLS on for a secure password connection without a CA (cbsh then verifies against its bundled CAs)", async () => {
+        await mockListeners.changed!({ ...passwordConnection, url: "couchbases://localhost", isSecure: true });
+
+        expect(mockSentText[0]).not.toContain("--disable-tls");
+        expect(mockSentText[0]).not.toContain("--tls-cert-path");
+    });
+
+    it("turns TLS off only for a connection without TLS", async () => {
+        await mockListeners.changed!(passwordConnection);
+
+        expect(mockSentText[0]).toContain("--disable-tls");
+    });
 
     it("tells the user once that it is not available with certificate login, and opens no terminal", async () => {
         await mockListeners.changed!(certificateConnection);

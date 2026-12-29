@@ -5,7 +5,8 @@ import { logger } from "../logger/logger";
 import { IConnection } from "../types/IConnection";
 import { CBTools, Type } from "../util/DependencyDownloaderUtils/CBTool";
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
+import { getCertificateProblem } from "../util/clusterCertificate";
+import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export interface ICBImportData {
     bucket: string;
@@ -31,6 +32,12 @@ export class CBImport {
         const unavailable = passwordOnlyReason(connection, "Data Import");
         if (unavailable) {
             vscode.window.showInformationMessage(unavailable);
+            return;
+        }
+        // cbimport verifies the cluster's certificate; say how to fix an untrusted one instead of failing in the terminal
+        const certificateProblem = await getCertificateProblem(connection);
+        if (certificateProblem) {
+            vscode.window.showErrorMessage(`Data Import: ${certificateProblem}`);
             return;
         }
 
@@ -90,20 +97,18 @@ export class CBImport {
         const cmd: string[] = []; 
         cmd.push(CBTools.getTool(Type.CB_IMPORT).path);
         cmd.push(importData.fileFormat);
-        // Certificate connections with a CA verify the cluster (--cacert, added below); otherwise skip verification as before
-        if (!(isCertificateAuth(connection) && connection.caPath)) {
-            cmd.push("--no-ssl-verify");
-        }
 
         // Cluster details
         cmd.push("-c");
         cmd.push(connection.url);
         if (isCertificateAuth(connection)) {
-            cmd.push(...getCliCertificateArgs(connection, { certificate: "--client-cert", key: "--client-key", ca: "--cacert" }));
+            cmd.push(...getCliCertificateArgs(connection, { certificate: "--client-cert", key: "--client-key" }));
         } else {
             cmd.push("-u");
             cmd.push(connection.username);
         }
+        // cbimport verifies the cluster's certificate: against the connection's CA, else the system's CAs and Capella's
+        cmd.push(...getCliCaArgs(connection, "--cacert"));
         cmd.push("-b");
         cmd.push(importData.bucket);
 

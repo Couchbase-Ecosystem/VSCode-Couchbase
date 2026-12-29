@@ -3,7 +3,7 @@ import { getActiveConnection, getConnectionId } from "../util/connections";
 import { Constants } from "../util/constants";
 import * as vscode from "vscode";
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
+import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export class DynamoDBToCb {
     static async export(
@@ -16,8 +16,7 @@ export class DynamoDBToCb {
         cbBucket: string,
         cbScope: string,
         indexes: string,
-        debug: boolean,
-        noSslVerify: boolean
+        debug: boolean
     ): Promise<void> {
         const connection = getActiveConnection();
         if (!connection) {
@@ -68,16 +67,13 @@ export class DynamoDBToCb {
                 cmd.push("--cb-cluster")
                 cmd.push(connection.url)
                 if (useCertificate) {
-                    // cbmigrate ignores the CA when --cb-no-ssl-verify is also given, so only pass one of them
-                    cmd.push(...getCliCertificateArgs(connection, {
-                        certificate: "--cb-client-cert",
-                        key: "--cb-client-key",
-                        ca: noSslVerify ? undefined : "--cb-cacert",
-                    }));
+                    cmd.push(...getCliCertificateArgs(connection, { certificate: "--cb-client-cert", key: "--cb-client-key" }));
                 } else {
                     cmd.push("--cb-username");
                     cmd.push(connection.username);
                 }
+                // cbmigrate verifies the cluster's certificate: against the connection's CA, else the system's CAs and Capella's
+                cmd.push(...getCliCaArgs(connection, "--cb-cacert"));
 
                 if (indexes) {
                     cmd.push("--copy-indexes")
@@ -91,10 +87,6 @@ export class DynamoDBToCb {
 
                 if (debug) {
                     cmd.push("--debug")
-                }
-
-                if (noSslVerify) {
-                    cmd.push("--cb-no-ssl-verify true")
                 }
 
 

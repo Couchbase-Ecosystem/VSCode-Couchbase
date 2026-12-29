@@ -298,9 +298,12 @@ export const getClusterConnectingFormView = (message: any) => {
                         <input type="text" id="keyPath" placeholder="/path/to/client.key" value="${escapeAttribute(message?.keyPath)}" />
                         <button type="button" class="redButton" onclick="browseFile('keyPath')">Browse</button>
                         <span id="keyPathErr" class="error-message"></span><br /><br />
+                    </div>
+                    <div id="caFields" style="display: ${useCertificate || (authType === "password" && message?.isSecure) ? 'block' : 'none'}">
                         <label for="caPath">CA certificate to trust the cluster (PEM, optional)</label><br>
-                        <input type="text" id="caPath" placeholder="Not needed for a cluster with a publicly trusted certificate" value="${escapeAttribute(message?.caPath)}" />
+                        <input type="text" id="caPath" placeholder="Not needed for a cluster with a publicly trusted certificate" value="${escapeAttribute(useJwt ? "" : message?.caPath)}" />
                         <button type="button" class="redButton" onclick="browseFile('caPath')">Browse</button>
+                        <span class="hint">Needed when the cluster uses a self-signed certificate (Couchbase Server's default) or one from a private CA. Download it from the Couchbase Web Console: Security &gt; Certificates &gt; Trusted Root Certificates.</span>
                         <br /><br />
                     </div>
                     <div id="jwtFields" style="display: ${useJwt ? 'block' : 'none'}">
@@ -448,6 +451,7 @@ export const getClusterConnectingFormView = (message: any) => {
             urlInput.addEventListener("input", () => {
                 if (urlInput.value.endsWith(".cloud.couchbase.com")) {
                     secureCheck.checked = true;
+                    updateCaField();
                 }
             });
 
@@ -470,7 +474,15 @@ export const getClusterConnectingFormView = (message: any) => {
                     secureCheck.checked = true;
                 }
                 secureCheck.disabled = useCertificate || useJwt;
+                updateCaField();
             }
+
+            // The CA verifies the cluster over TLS: certificate login, or a password connection with the secure box ticked
+            function updateCaField() {
+                const show = isCertificateAuth() || (!isJwtAuth() && secureCheck.checked);
+                document.getElementById("caFields").style.display = show ? "block" : "none";
+            }
+            secureCheck.addEventListener("change", updateCaField);
             updateAuthFields();
 
             function updateTargetField() {
@@ -498,11 +510,13 @@ export const getClusterConnectingFormView = (message: any) => {
                         oauthTargetValue: target ? document.getElementById('oauthTargetValue').value.trim() : '',
                     };
                 }
+                const useCertificate = isCertificateAuth();
                 return {
-                    authType: isCertificateAuth() ? 'certificate' : 'password',
+                    authType: useCertificate ? 'certificate' : 'password',
                     certificatePath: document.getElementById('certificatePath').value.trim(),
                     keyPath: document.getElementById('keyPath').value.trim(),
-                    caPath: document.getElementById('caPath').value.trim(),
+                    // A password connection only uses a CA over TLS
+                    caPath: useCertificate || secureCheck.checked ? document.getElementById('caPath').value.trim() : '',
                 };
             }
     

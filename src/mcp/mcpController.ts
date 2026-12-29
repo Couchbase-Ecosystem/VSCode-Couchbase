@@ -29,7 +29,7 @@ import {
 import { MCPLogIds } from './mcpLogIds';
 import { SecretService } from '../util/secretService';
 import { Constants } from '../util/constants';
-import { isCertificateAuth, passwordOnlyReason } from '../util/connectionAuth';
+import { isCertificateAuth, isPasswordAuth, passwordOnlyReason } from '../util/connectionAuth';
 
 export type MCPServerStartupConfig = 'prompt' | 'autoStartEnabled' | 'autoStartDisabled';
 
@@ -38,6 +38,8 @@ type MCPServerInfo = {
   username: string;
   password: string;
   certificate?: MCPClientCertificate;
+  // CA that verifies the cluster for a password connection over TLS
+  caPath?: string;
 };
 
 type MCPControllerConfig = {
@@ -193,6 +195,10 @@ export class MCPController {
     return { certificatePath: connection.certificatePath!, keyPath: connection.keyPath!, caPath: connection.caPath };
   }
 
+  private getPasswordConnectionCa(connection: IConnection): string | undefined {
+    return isPasswordAuth(connection) && connection.isSecure ? connection.caPath : undefined;
+  }
+
   private async getConnectionPassword(connection: IConnection): Promise<string> {
     // Certificate connections have no password; an OAuth connection's stored secret is the OAuth client secret
     if (isCertificateAuth(connection) || passwordOnlyReason(connection, 'MCP')) {
@@ -230,6 +236,7 @@ export class MCPController {
         username: activeConnection.username,
         password,
         certificate: this.getConnectionCertificate(activeConnection),
+        caPath: this.getPasswordConnectionCa(activeConnection),
       };
 
       const connectionParams = MCPConnectionManager.fromConnection(activeConnection);
@@ -300,6 +307,7 @@ export class MCPController {
         username: this.serverInfo!.username,
         password: '<your-password>',
         certificate: this.serverInfo!.certificate,
+        caPath: this.serverInfo!.caPath,
         config: getMCPConfigFromVSCodeSettings(),
         defaultLogFilePath: this.getDefaultLogFilePath(),
       });
@@ -364,6 +372,7 @@ export class MCPController {
         username: this.serverInfo.username,
         password: this.serverInfo.password,
         certificate: this.serverInfo.certificate,
+        caPath: this.serverInfo.caPath,
         config: getMCPConfigFromVSCodeSettings(),
         defaultLogFilePath: this.getDefaultLogFilePath(),
       })
@@ -477,6 +486,7 @@ export class MCPController {
           username: activeConnection.username,
           password,
           certificate: this.getConnectionCertificate(activeConnection),
+          caPath: this.getPasswordConnectionCa(activeConnection),
         };
 
         this.didChangeEmitter.fire();

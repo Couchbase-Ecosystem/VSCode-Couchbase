@@ -4,7 +4,7 @@ import { SecretService } from '../util/secretService';
 import { Constants } from '../util/constants';
 import { getConnectionId } from '../util/connections';
 import { CBTools, Type } from '../util/DependencyDownloaderUtils/CBTool';
-import { passwordOnlyReason } from "../util/connectionAuth";
+import { getShellTlsArgs, passwordOnlyReason } from "../util/connectionAuth";
 
 
 export class CBShell {
@@ -54,7 +54,7 @@ export class CBShell {
             cmd.push(connection.username);
             cmd.push("-p");
             cmd.push(`$CB_PASSWORD`);
-            cmd.push("--disable-tls");
+            cmd.push(...getShellTlsArgs(connection));
             cmd.push("--disable-config-prompt");
             this.terminal.sendText(cmd.join(' '));
         });

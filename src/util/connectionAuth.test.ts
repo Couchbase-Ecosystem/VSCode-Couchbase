@@ -1,9 +1,20 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as tls from "tls";
+import { X509Certificate } from "crypto";
 import { IConnection } from "../types/IConnection";
 import {
+    CAPELLA_ROOT_CA,
+    getCertificateErrorCode,
+    getCliCaArgs,
     getCliCertificateArgs,
+    getShellTlsArgs,
+    getTrustedCas,
+    getTrustedCasPem,
+    isPasswordAuth,
+    untrustedCertificateMessage,
+    usesDifferentCaFile,
     getCertificateName,
     getConnectOptions,
     getRestAuth,
@@ -46,6 +57,15 @@ const certificateConnection: IConnection = {
     keyPath,
 };
 
+describe("isPasswordAuth", () => {
+    it("is true for password connections, including those saved before authType existed", () => {
+        expect(isPasswordAuth(passwordConnection)).toBe(true);
+        expect(isPasswordAuth({ authType: "password" })).toBe(true);
+        expect(isPasswordAuth(certificateConnection)).toBe(false);
+        expect(isPasswordAuth({ authType: "jwt" })).toBe(false);
+    });
+});
+
 describe("isCertificateAuth", () => {
     it("treats connections saved before certificate login as password connections", () => {
         expect(isCertificateAuth(passwordConnection)).toBe(false);
@@ -75,9 +95,21 @@ describe("getConnectOptions", () => {
         const options = getConnectOptions({ ...certificateConnection, caPath: "/certs/ca.pem" });
         expect(options.security).toEqual({ trustStorePath: "/certs/ca.pem" });
     });
+
+    it("trusts the given CA for password connections too", () => {
+        expect(getConnectOptions({ ...passwordConnection, isSecure: true, caPath: "/certs/ca.pem" }, "secret")).toEqual({
+            username: "Administrator",
+            password: "secret",
+            security: { trustStorePath: "/certs/ca.pem" },
+            configProfile: "wanDevelopment",
+        });
+    });
 });
 
 describe("getRestAuth", () => {
+    const caPath = fixture("client-cert.pem");
+    const caText = fs.readFileSync(caPath, "utf8");
+
     it("sends Basic auth for password connections", () => {
         const auth = getRestAuth(passwordConnection, "secret");
         expect(auth.headers.Authorization).toBe(`Basic ${Buffer.from("Administrator:secret").toString("base64")}`);
@@ -87,16 +119,35 @@ describe("getRestAuth", () => {
         expect(() => getRestAuth(passwordConnection, "pässwörd€")).not.toThrow();
     });
 
+    it("verifies the cluster's certificate for password connections", () => {
+        const auth = getRestAuth({ ...passwordConnection, isSecure: true }, "secret");
+        expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
+    });
+
+    it("verifies a password connection against only its CA when it has one", () => {
+        const auth = getRestAuth({ ...passwordConnection, isSecure: true, caPath }, "secret");
+        expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
+        expect((auth.httpsAgent.options.ca as Buffer[]).map(String)).toEqual([caText]);
+    });
+
+    it("trusts the same CAs as the SDK when no CA is chosen: Node.js's, and Capella's root CA", () => {
+        for (const connection of [passwordConnection, certificateConnection, jwtConnection]) {
+            const ca = getRestAuth(connection, "secret").httpsAgent.options.ca as string[];
+            expect(ca).toContain(CAPELLA_ROOT_CA);
+            expect(ca).toEqual(expect.arrayContaining([...tls.rootCertificates]));
+        }
+    });
+
     it("verifies the cluster against the chosen CA for certificate connections", () => {
         const auth = getRestAuth({ ...certificateConnection, caPath: certificatePath });
         expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
         expect(String(auth.httpsAgent.options.ca)).toContain("BEGIN CERTIFICATE");
     });
 
-    it("still verifies the cluster (against the system's CAs) when no CA is chosen", () => {
+    it("still verifies certificate connections when no CA is chosen", () => {
         const auth = getRestAuth(certificateConnection);
         expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
-        expect(auth.httpsAgent.options.ca).toBeUndefined();
+        expect(auth.httpsAgent.options.ca).toContain(CAPELLA_ROOT_CA);
     });
 
     it("sends the client certificate, and no Authorization header, for certificate connections", () => {
@@ -104,6 +155,67 @@ describe("getRestAuth", () => {
         expect(auth.headers).toEqual({});
         expect(String(auth.httpsAgent.options.cert)).toContain("BEGIN CERTIFICATE");
         expect(String(auth.httpsAgent.options.key)).toContain("PRIVATE KEY");
+    });
+
+    it("never turns off verification, for any login", () => {
+        for (const connection of [passwordConnection, { ...passwordConnection, isSecure: true, caPath }, certificateConnection, jwtConnection]) {
+            expect(getRestAuth(connection, "secret").httpsAgent.options.rejectUnauthorized).toBe(true);
+        }
+    });
+});
+
+describe("getTrustedCas", () => {
+    it("is only the connection's CA when it has one, like the SDK's trust store", () => {
+        expect(getTrustedCas({ caPath: certificatePath }).map(String)).toEqual([fs.readFileSync(certificatePath, "utf8")]);
+    });
+
+    it("lists each CA once", () => {
+        const cas = getTrustedCas({});
+        expect(new Set(cas).size).toBe(cas.length);
+    });
+
+    it("writes the default CAs as one PEM file for tools that only take a file", () => {
+        const pem = getTrustedCasPem({});
+        expect(pem).toContain(CAPELLA_ROOT_CA.trim());
+        expect(pem.match(/BEGIN CERTIFICATE/g)!.length).toBe(getTrustedCas({}).length);
+    });
+
+    it("bundles the same Capella root CA as the Couchbase SDK", () => {
+        const capella = new X509Certificate(CAPELLA_ROOT_CA);
+        expect(capella.subject).toBe("O=Couchbase\nOU=Cloud");
+        expect(capella.ca).toBe(true);
+        // SHA-256 of the certificate in couchbase-cxx-client core/capella_ca.hxx (Couchbase Node.js SDK 4.8.1)
+        expect(capella.fingerprint256).toBe("D0:93:7E:9C:93:4B:2D:AB:94:ED:7A:4B:91:C5:48:E7:9E:EC:CA:99:2B:27:AB:6D:26:20:80:7E:68:65:7C:0E");
+    });
+});
+
+describe("certificate errors", () => {
+    it("finds the verification code in Node.js, axios and nested errors", () => {
+        expect(getCertificateErrorCode(Object.assign(new Error("x"), { code: "SELF_SIGNED_CERT_IN_CHAIN" }))).toBe("SELF_SIGNED_CERT_IN_CHAIN");
+        expect(getCertificateErrorCode({ message: "axios", code: "ERR_BAD_REQUEST", cause: { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" } })).toBe("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+        expect(getCertificateErrorCode(Object.assign(new Error("x"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }))).toBe("ERR_TLS_CERT_ALTNAME_INVALID");
+    });
+
+    it("ignores errors that are not about the certificate", () => {
+        expect(getCertificateErrorCode(Object.assign(new Error("x"), { code: "ECONNREFUSED" }))).toBeUndefined();
+        expect(getCertificateErrorCode(new Error("Authentication failed"))).toBeUndefined();
+        expect(getCertificateErrorCode(undefined)).toBeUndefined();
+    });
+
+    it("says to add the cluster's CA when the connection has none", () => {
+        const message = untrustedCertificateMessage({}, "SELF_SIGNED_CERT_IN_CHAIN");
+        expect(message).toMatch(/not trusted/);
+        expect(message).toMatch(/add the cluster's CA certificate to this connection/);
+        expect(message).toMatch(/Security > Certificates/);
+    });
+
+    it("says the connection's CA did not sign the certificate when it has one", () => {
+        const message = untrustedCertificateMessage({ caPath: "/certs/wrong.pem" }, "UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+        expect(message).toMatch(/not signed by the CA certificate of this connection \(\/certs\/wrong\.pem/);
+    });
+
+    it("names the host the certificate does not cover", () => {
+        expect(untrustedCertificateMessage({}, "ERR_TLS_CERT_ALTNAME_INVALID", "cb.local")).toMatch(/does not cover the host name 'cb\.local'/);
     });
 });
 
@@ -118,6 +230,19 @@ describe("getCertificateName", () => {
 
     it("uses a short fingerprint when there is neither a CN nor a SAN", () => {
         expect(getCertificateName(fixture("no-name-cert.pem"))).toMatch(/^certificate [0-9a-f]{12}$/);
+    });
+});
+
+describe("usesDifferentCaFile", () => {
+    it("treats a missing and an empty CA as the same", () => {
+        expect(usesDifferentCaFile({ caPath: "" }, {})).toBe(false);
+        expect(usesDifferentCaFile({ caPath: "/a.pem" }, { caPath: "/a.pem" })).toBe(false);
+    });
+
+    it("is true when a CA was added, removed or changed", () => {
+        expect(usesDifferentCaFile({}, { caPath: "/a.pem" })).toBe(true);
+        expect(usesDifferentCaFile({ caPath: "/a.pem" }, {})).toBe(true);
+        expect(usesDifferentCaFile({ caPath: "/a.pem" }, { caPath: "/b.pem" })).toBe(true);
     });
 });
 
@@ -208,10 +333,27 @@ describe("getCliCertificateArgs", () => {
         expect(getCliCertificateArgs(connection, { certificate: "--client-cert", key: "--client-key" }))
             .toEqual(["--client-cert", '"/a b/client.pem"', "--client-key", '"/a b/client.key"']);
     });
+});
 
-    it("adds the CA only when the tool has a CA option and the connection has a CA file", () => {
-        expect(getCliCertificateArgs(connection, { certificate: "--c", key: "--k", ca: "--ca" })).toContain('"/a b/ca.pem"');
-        expect(getCliCertificateArgs({ ...connection, caPath: undefined }, { certificate: "--c", key: "--k", ca: "--ca" })).not.toContain("--ca");
+describe("getCliCaArgs", () => {
+    it("adds the tool's CA option, quoted, when the connection has a CA file", () => {
+        expect(getCliCaArgs({ caPath: "/a b/ca.pem" }, "--cacert")).toEqual(["--cacert", '"/a b/ca.pem"']);
+    });
+
+    it("adds nothing without a CA file", () => {
+        expect(getCliCaArgs({}, "--cacert")).toEqual([]);
+        expect(getCliCaArgs({ caPath: "" }, "--cacert")).toEqual([]);
+    });
+});
+
+describe("getShellTlsArgs (Couchbase Shell)", () => {
+    it("keeps TLS on for secure connections; --disable-tls would send the password without TLS", () => {
+        expect(getShellTlsArgs({ isSecure: true })).toEqual([]);
+        expect(getShellTlsArgs({ isSecure: true, caPath: "/a b/ca.pem" })).toEqual(["--tls-cert-path", '"/a b/ca.pem"']);
+    });
+
+    it("turns TLS off only for connections without TLS", () => {
+        expect(getShellTlsArgs({ isSecure: false })).toEqual(["--disable-tls"]);
     });
 });
 
@@ -247,14 +389,14 @@ describe("OAuth 2.0 (JWT) connections", () => {
 
         expect(auth.headers).toEqual({ Authorization: "Bearer access-token" });
         expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
-        expect(auth.httpsAgent.options.ca).toEqual(fs.readFileSync(certificatePath));
+        expect(auth.httpsAgent.options.ca).toEqual([fs.readFileSync(certificatePath)]);
     });
 
-    it("still verifies the cluster (against the system's CAs) when no CA is chosen", () => {
+    it("still verifies the cluster (against the system's, Node.js's and Capella's CAs) when no CA is chosen", () => {
         const auth = getRestAuth(jwtConnection, "access-token");
 
         expect(auth.httpsAgent.options.rejectUnauthorized).toBe(true);
-        expect(auth.httpsAgent.options.ca).toBeUndefined();
+        expect(auth.httpsAgent.options.ca).toContain(CAPELLA_ROOT_CA);
     });
 });
 

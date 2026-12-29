@@ -28,7 +28,8 @@ import { hasQueryService, hasSearchService } from "./common";
 import { SecretService } from "./secretService";
 import ConnectionEvents from "./events/connectionEvents";
 import { SdkDoctorRunner } from "../tools/SDKDocterRunner";
-import { getCertificateName, getConnectOptions, isCertificateAuth, isJwtAuth, usesDifferentCertificateFiles, validateCaFile, validateCertificateFiles } from "./connectionAuth";
+import { UntrustedCertificateError, getCertificateErrorCode, getCertificateName, getConnectOptions, isCertificateAuth, isJwtAuth, isPasswordAuth, untrustedCertificateMessage, usesDifferentCaFile, usesDifferentCertificateFiles, validateCaFile, validateCertificateFiles } from "./connectionAuth";
+import { checkClusterCertificate } from "./clusterCertificate";
 import { JwtSession, OAuthSettings, buildTokenRequest, getActiveJwtSession, requestAccessToken, setActiveJwtSession } from "./jwtCredentials";
 
 export function getConnectionId(connection: Pick<IConnection, "url" | "username" | "authType">) {
@@ -79,6 +80,8 @@ async function saveConnection(connection: IConnection): Promise<string> {
     isSecure,
     ...(isCertificateAuth(connection) ? { authType, certificatePath, keyPath, caPath } : {}),
     ...(isJwtAuth(connection) ? { authType, caPath, oauth } : {}),
+    // A password connection only uses a CA over TLS
+    ...(isPasswordAuth(connection) && isSecure && caPath ? { caPath } : {}),
   };
   const secretService = SecretService.getInstance();
   const password =
@@ -152,8 +155,15 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
             caPath: message.caPath || undefined,
           };
         } else {
+          const caPath = message.isSecure ? (message.caPath || undefined) : undefined;
+          const caError = validateCaFile(caPath);
+          if (caError) {
+            vscode.window.showErrorMessage(caError);
+            currentPanel.webview.postMessage({ command: 'enableConnect' });
+            break;
+          }
           const url = message.isSecure ? (Constants.prefixSecureURL + message.url) : (Constants.prefixURL + message.url);
-          connection = { url, username: message.username, password: message.password, connectionIdentifier: message.connectionIdentifier, isSecure: message.isSecure };
+          connection = { url, username: message.username, password: message.password, connectionIdentifier: message.connectionIdentifier, isSecure: message.isSecure, caPath };
         }
         const connections = getConnections();
         const connectionId = getConnectionId(connection);
@@ -178,6 +188,16 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
             break;
           }
           replacedConnection = connections[connectionId];
+        } else if (connections && connections[connectionId] && isPasswordAuth(connection) && usesDifferentCaFile(connections[connectionId], connection)) {
+          // How a saved password connection gets (or changes) the CA that verifies the cluster
+          const answer = await vscode.window.showInformationMessage(`A connection named '${connections[connectionId].connectionIdentifier}' already exists for this user and server, with a different CA certificate.\n Update it to use this CA certificate and password?`, { modal: true }, "Update and Connect");
+          if (answer !== "Update and Connect") {
+            currentPanel.dispose();
+            addConnection(clusterConnectionTreeProvider, message);
+            break;
+          }
+          replacedConnection = connections[connectionId];
+          replacedSecret = await SecretService.getInstance().get(`${Constants.extensionID}-${connectionId}`);
         } else if (connections && connections[connectionId]) {
           const answer = await vscode.window.showInformationMessage(`A connection named '${connections[connectionId].connectionIdentifier}' already contains the same user and server.\n To proceed, either delete the existing connection & try again or continue to the existing connection`, { modal: true }, "Connect to Existing");
           // If the user chooses the "Connect to Existing" option, use the existing connection, refresh the UI and close the current panel.
@@ -201,7 +221,8 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         if (connectionId) {
           const connections = getConnections();
           if (connections) {
-            const connectionStatus = await useConnection(connections[connectionId]);
+            // The form has the CA field, so the error doesn't offer to choose one
+            const connectionStatus = await useConnection(connections[connectionId], { offerCaChoice: false });
             // If the connection fails we should delete the saved cluster (or restore the one it replaced) and show the addConnection() window again
             if (connectionStatus === false) {
               if (replacedConnection) {
@@ -260,7 +281,7 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
           if (!certificateError) {
             try {
               const host = connectionUrl.replace(/^couchbases?:\/\//, '');
-              await connect(Constants.prefixSecureURL + host, getConnectOptions({
+              const testConnection: IConnection = {
                 url: Constants.prefixSecureURL + host,
                 username: getCertificateName(message.certificatePath),
                 connectionIdentifier: '',
@@ -269,7 +290,10 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
                 certificatePath: message.certificatePath,
                 keyPath: message.keyPath,
                 caPath: message.caPath || undefined,
-              }));
+              };
+              await checkClusterCertificate(testConnection);
+              const cluster = await connect(testConnection.url, getConnectOptions(testConnection));
+              await cluster.close().catch(() => undefined);
               result = [result, 'Connection was successfull!'].filter(Boolean).join('\n');
             } catch (err) {
               result = [result, '[ERRO]: Connection Failed ' + err].filter(Boolean).join('\n');
@@ -278,9 +302,25 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
           currentPanel.webview.postMessage({ command: 'testConnectionResult', result });
           return;
         }
+        const passwordCaPath = isSecure ? (message.caPath || undefined) : undefined;
+        const passwordCaError = validateCaFile(passwordCaPath);
+        if (passwordCaError) {
+          currentPanel.webview.postMessage({ command: 'testConnectionResult', result: '[ERRO]: ' + passwordCaError });
+          return;
+        }
         if(bucketName === "") {
         try {
-          await connect(connectionUrl, { username: username, password: password, configProfile: 'wanDevelopment' });
+          const host = String(connectionUrl).replace(/^couchbases?:\/\//, '');
+          const testConnection: IConnection = {
+            url: (isSecure ? Constants.prefixSecureURL : Constants.prefixURL) + host,
+            username,
+            connectionIdentifier: '',
+            isSecure,
+            caPath: passwordCaPath,
+          };
+          await checkClusterCertificate(testConnection);
+          const cluster = await connect(testConnection.url, getConnectOptions(testConnection, password));
+          await cluster.close().catch(() => undefined);
           currentPanel.webview.postMessage({
             command: 'testConnectionResult',
             result: 'Connection was successfull!'
@@ -304,7 +344,8 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
             password,
             (line) => {
                 results.push(line);
-            }
+            },
+            passwordCaPath
         );
 
         currentPanel.webview.postMessage({
@@ -320,8 +361,21 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
   currentPanel.webview.html = getClusterConnectingFormView(message);
 }
 
-async function handleConnectionError(err: any, connection?: IConnection) {
+const CHOOSE_CA = "Choose CA Certificate...";
+
+async function handleConnectionError(err: any, connection?: IConnection, offerCaChoice = false) {
   let answer;
+  // An untrusted cluster certificate, found by checkClusterCertificate or by a REST call
+  const certificateCode = err instanceof UntrustedCertificateError ? err.code : getCertificateErrorCode(err);
+  if (connection && certificateCode) {
+    const detail = err instanceof UntrustedCertificateError ? err.message : untrustedCertificateMessage(connection, certificateCode);
+    const canChoose = offerCaChoice && certificateCode !== "ERR_TLS_CERT_ALTNAME_INVALID" && certificateCode !== "CERT_HAS_EXPIRED" && certificateCode !== "CERT_NOT_YET_VALID";
+    answer = await vscode.window.showErrorMessage(`Could not connect to ${connection.connectionIdentifier}: the cluster's certificate is not trusted \n ${detail}`, { modal: true }, ...(canChoose ? [CHOOSE_CA] : []));
+    if (answer === CHOOSE_CA) {
+      await chooseCaCertificate(connection);
+    }
+    return;
+  }
   if (connection && isJwtAuth(connection)) {
     // A 403 means the cluster accepted the token but the user it maps to lacks a permission
     const detail = err?.response?.status === 403
@@ -348,7 +402,38 @@ async function handleConnectionError(err: any, connection?: IConnection) {
   }
 }
 
-export async function useConnection(connection: IConnection): Promise<boolean> {
+/** Lets the user pick the CA certificate for a saved connection, saves it and connects again. */
+async function chooseCaCertificate(connection: IConnection): Promise<void> {
+  const picked = await vscode.window.showOpenDialog({
+    canSelectMany: false,
+    openLabel: 'Use as CA Certificate',
+    filters: { 'PEM files': ['pem', 'crt', 'cer'], 'All files': ['*'] },
+  });
+  if (!picked || !picked[0]) {
+    return;
+  }
+  const caPath = picked[0].fsPath;
+  const caError = validateCaFile(caPath);
+  if (caError) {
+    vscode.window.showErrorMessage(caError);
+    return;
+  }
+  const connections = getConnections();
+  const id = getConnectionId(connection);
+  if (!connections || !connections[id]) {
+    return;
+  }
+  const updated: IConnection = { ...connections[id], caPath };
+  connections[id] = updated;
+  await Global.state.update(Constants.connectionKeys, connections);
+  logger.info(`Saved a CA certificate for the connection ${connection.connectionIdentifier}`);
+  // A copy: useConnection attaches the live cluster, which must not end up in the saved connections
+  if (await useConnection({ ...updated })) {
+    await vscode.commands.executeCommand('vscode-couchbase.refreshConnection');
+  }
+}
+
+export async function useConnection(connection: IConnection, { offerCaChoice = true }: { offerCaChoice?: boolean } = {}): Promise<boolean> {
   const id = getConnectionId(connection);
   let status = false;
   const secretService = SecretService.getInstance();
@@ -371,6 +456,11 @@ export async function useConnection(connection: IConnection): Promise<boolean> {
       return status;
     }
   } else {
+    const caError = connection.isSecure ? validateCaFile(connection.caPath) : undefined;
+    if (caError) {
+      vscode.window.showErrorMessage(`Cannot connect to ${connection.connectionIdentifier}: ${caError}`);
+      return status;
+    }
     password = await secretService.get(`${Constants.extensionID}-${id}`);
     if (!password) {
       return status;
@@ -385,6 +475,10 @@ export async function useConnection(connection: IConnection): Promise<boolean> {
       progress.report({ message: "Trying to connect..." });
       let session: JwtSession | undefined;
       try {
+        // Before any password, token or client certificate is sent, and instead of an SDK connect() that never settles
+        progress.report({ message: "Checking the cluster's certificate..." });
+        await checkClusterCertificate(connection);
+        progress.report({ message: "Trying to connect..." });
         if (isJwtAuth(connection)) {
           progress.report({ message: "Requesting an OAuth access token..." });
           const clientSecret = password;
@@ -434,7 +528,7 @@ export async function useConnection(connection: IConnection): Promise<boolean> {
             // keep the original error
           }
         }
-        handleConnectionError(rolesHint ? new Error(rolesHint) : err, connection);
+        handleConnectionError(rolesHint ? new Error(rolesHint) : err, connection, offerCaChoice);
       }
     });
   return status;
@@ -554,6 +648,7 @@ async function testJwtConnection(message: any): Promise<string> {
   let cluster: Cluster | undefined;
   let connected = false;
   try {
+    await checkClusterCertificate(connection);
     cluster = await connectJwt(connection, token);
     connected = true;
     lines.push('Connection was successfull!');

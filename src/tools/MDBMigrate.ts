@@ -3,7 +3,7 @@ import { getActiveConnection, getConnectionId } from "../util/connections";
 import { Constants } from "../util/constants";
 import * as vscode from "vscode";
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
+import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export class MDBToCB {
     static async export(
@@ -52,13 +52,15 @@ export class MDBToCB {
                     cmd.push("--copy-indexes");
                 }
                 if (useCertificate) {
-                    cmd.push(...getCliCertificateArgs(connection, { certificate: "--cb-client-cert", key: "--cb-client-key", ca: "--cb-cacert" }));
+                    cmd.push(...getCliCertificateArgs(connection, { certificate: "--cb-client-cert", key: "--cb-client-key" }));
                 } else {
                     cmd.push("--cb-username");
                     cmd.push(connection.username);
                     cmd.push("--cb-password");
                     cmd.push("'" + password + "'");
                 }
+                // cbmigrate verifies the cluster's certificate: against the connection's CA, else the system's CAs and Capella's
+                cmd.push(...getCliCaArgs(connection, "--cb-cacert"));
                 cmd.push("--cb-bucket");
                 cmd.push(cbBucket);
                 cmd.push("--cb-scope");

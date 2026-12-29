@@ -97,7 +97,6 @@ export class CouchbaseRestAPI {
         let url = (await getServerURL(this.connection.url))[0];
         url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
         url += "/pools/nodes";
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
         let content = await axios.get(url, {
             method: "GET",
@@ -107,7 +106,6 @@ export class CouchbaseRestAPI {
             },
             httpsAgent: auth.httpsAgent
         });
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
         let status: string = content.status.toString();
         if (!(status.length === 3 && status.charAt(0) === '2')) {
             logger.error(`Failed to fetch overview data, url:${url}, status:${status}`);
@@ -126,7 +124,6 @@ export class CouchbaseRestAPI {
         url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
         url += `/pools/default/buckets/${bucketName}`;
 
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
         let content = await axios.get(url, {
             method: "GET",
             headers: {
@@ -134,7 +131,6 @@ export class CouchbaseRestAPI {
             },
             httpsAgent: auth.httpsAgent
         });
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
         let bucketOverview = plainToClass(BucketOverview, (content.data));
         let status: string = content.status.toString();
         if (!(status.length === 3 && status.charAt(0) === '2')) {
@@ -158,7 +154,6 @@ export class CouchbaseRestAPI {
             url += `&endkey=%22${endDocId}%22`;
         }
 
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
         try {
             let content = await axios.get(url, {
                 method: "GET",
@@ -173,9 +168,6 @@ export class CouchbaseRestAPI {
             logger.error(`Failed to fetch bucket data, bucketName:${bucketName} , url:${url}, error:${error}`);
             return undefined;
         }
-        finally {
-            process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
-        }
     }
 
     public async runSearchIndexes(indexName:string | undefined, payload:any) {
@@ -186,7 +178,6 @@ export class CouchbaseRestAPI {
         let url = getFTSNodes()[0];
         url = (this.connection.isSecure ? `https://${url}:18094` : `http://${url}:8094`);
         url += `/api/index/${indexName}/query`;
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
         let content = await axios.post(url, payload, {  
             headers: {
                 'Content-Type': 'application/json',  
@@ -194,7 +185,6 @@ export class CouchbaseRestAPI {
             },
             httpsAgent: auth.httpsAgent
         });
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
         return content.data;
     }
 
@@ -208,7 +198,6 @@ export class CouchbaseRestAPI {
         url = (this.connection.isSecure ? `https://${url}:18094` : `http://${url}:8094`);
         url += `/api/index/${indexName}`;
 
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
         let content = await axios.get(url, {
             method: "GET",
             headers: {
@@ -216,7 +205,6 @@ export class CouchbaseRestAPI {
             },
             httpsAgent: auth.httpsAgent
         });
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
         return content.data;
 
     }
@@ -230,7 +218,6 @@ export class CouchbaseRestAPI {
         let url = (await getServerURL(this.connection.url))[0];
         url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
         url += `/pools/default/stats/range/`;
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
         const payload = JSON.stringify([
             {
@@ -273,7 +260,6 @@ export class CouchbaseRestAPI {
                 KVCollectionCount.set(`kv_collection_item_count-${bucketName}-${scopeName}-${i.metric.collection}`, value);
             }
         }
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
         return KVCollectionCount;
     }
 
@@ -285,7 +271,6 @@ export class CouchbaseRestAPI {
         let url = (await getServerURL(this.connection.url))[0];
         url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
         url += `/pools/default/buckets/${bucketName}/scopes/${scopeName}/collections/${collectionName}/docs/${documentId}`;
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
         let content = await axios.get(url, {
             method: "GET",
             headers: {
@@ -293,7 +278,6 @@ export class CouchbaseRestAPI {
             },
             httpsAgent: auth.httpsAgent
         });
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';
         const metaData = {
             meta: content.data.meta,
             xattrs: content.data.xattrs

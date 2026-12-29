@@ -57,6 +57,8 @@ jest.mock("./secretService", () => ({
 }));
 jest.mock("./events/connectionEvents", () => ({ __esModule: true, default: { emitConnectionChanged: jest.fn() } }));
 jest.mock("../tools/SDKDocterRunner", () => ({ SdkDoctorRunner: { run: jest.fn() } }));
+// The TLS check before connecting is tested against real TLS servers in clusterCertificate.test.ts
+jest.mock("./clusterCertificate", () => ({ checkClusterCertificate: jest.fn(async () => undefined) }));
 jest.mock("../webViews/connectionScreen.webview", () => ({ getClusterConnectingFormView: () => "" }));
 jest.mock("./OverviewClusterUtils/ClusterOverviewGeneralTab", () => ({ getServices: () => ["kv", "n1ql"] }));
 

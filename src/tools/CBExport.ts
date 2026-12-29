@@ -5,7 +5,8 @@ import { getCurrentDateTime } from "../util/util";
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
+import { getCertificateProblem } from "../util/clusterCertificate";
+import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export class CBExport {
     static async export(
@@ -35,6 +36,13 @@ export class CBExport {
 
             return;
 
+        }
+
+        // cbexport verifies the cluster's certificate; say how to fix an untrusted one instead of failing in the terminal
+        const certificateProblem = await getCertificateProblem(connection);
+        if (certificateProblem) {
+            vscode.window.showErrorMessage(`Data Export: ${certificateProblem}`);
+            return;
         }
 
         const allScopes = scopes.includes("All Scopes");
@@ -78,18 +86,16 @@ export class CBExport {
             const cmd: string[] = [];
             cmd.push(CBTools.getTool(Type.CB_EXPORT).path);
             cmd.push("json");
-            // Certificate connections with a CA verify the cluster (--cacert, added below); otherwise skip verification as before
-            if (!(useCertificate && connection.caPath)) {
-                cmd.push("--no-ssl-verify");
-            }
             cmd.push("-c");
             cmd.push(connection.url);
             if (useCertificate) {
-                cmd.push(...getCliCertificateArgs(connection, { certificate: "--client-cert", key: "--client-key", ca: "--cacert" }));
+                cmd.push(...getCliCertificateArgs(connection, { certificate: "--client-cert", key: "--client-key" }));
             } else {
                 cmd.push("-u");
                 cmd.push(connection.username);
             }
+            // cbexport verifies the cluster's certificate: against the connection's CA, else the system's CAs and Capella's
+            cmd.push(...getCliCaArgs(connection, "--cacert"));
             // cmd.push("-p");
             // cmd.push('"' + password + '"'); 
             cmd.push("-b");

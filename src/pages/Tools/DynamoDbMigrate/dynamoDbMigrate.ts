@@ -178,7 +178,6 @@ export const dynamodbMigrate = async (context: vscode.ExtensionContext) => {
                             formData.cbScope,
                             formData.indexes,
                             formData.debug,
-                            formData.sslNoVerify,
                         );
                     } else {
                         currentPanel.webview.postMessage({

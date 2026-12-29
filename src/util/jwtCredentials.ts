@@ -130,8 +130,8 @@ export const parseAccessToken = (value: unknown): AccessToken => {
     return { token, expiresAt };
 };
 
-// Verifies the identity provider's certificate even while CouchbaseRestAPI has NODE_TLS_REJECT_UNAUTHORIZED off,
-// and never follows redirects, so the client secret is only sent to the configured endpoint.
+// Verifies the identity provider's certificate and never follows redirects,
+// so the client secret is only sent to the configured endpoint.
 const httpsPost: TokenPost = (request) => new Promise((resolve, reject) => {
     const req = https.request(request.url, {
         method: "POST",
