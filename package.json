@@ -140,6 +140,7 @@
     "shelljs": "^0.8.5",
     "sql-formatter": "^15.4.2",
     "stream-json": "^1.8.0",
+    "tldts": "^7.6.10",
     "uuid": "^9.0.1",
     "vscode-json-languageservice": "^5.3.11"
   },

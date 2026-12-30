@@ -1,18 +1,21 @@
 // DNS SRV answers are not authenticated: a spoofed answer must not send the extension to another domain
 import * as dns from "dns";
-import { UntrustedSrvRecordError, getAllowedSrvDomain, getServerURL } from "./NSLookup";
+import { UntrustedSrvRecordError, getAllowedSrvDomain, getServerEndpoints, getServerURL } from "./NSLookup";
 
 jest.mock("dns", () => ({ resolveSrv: jest.fn() }));
 
 const resolveSrv = dns.resolveSrv as unknown as jest.Mock;
 
-// The DNS answer for the next lookups: server names, or a DNS error code
+// The DNS answer for the next lookups: server names (on port 11207, unless given as name:port), or a DNS error code
 const answer = (servers: string[] | string) => {
     resolveSrv.mockImplementation((_name: string, callback: (err: Error | null, records?: dns.SrvRecord[]) => void) => {
         if (typeof servers === "string") {
             callback(Object.assign(new Error(servers), { code: servers }));
         } else {
-            callback(null, servers.map((name) => ({ name, port: 11207, priority: 0, weight: 0 })));
+            callback(null, servers.map((server) => {
+                const [name, port] = server.split(":");
+                return { name, port: port ? Number(port) : 11207, priority: 0, weight: 0 };
+            }));
         }
     });
 };
@@ -29,6 +32,14 @@ describe("getAllowedSrvDomain", () => {
         expect(getAllowedSrvDomain("cluster.example.com")).toBe("example.com");
         expect(getAllowedSrvDomain("db.eu.example.com")).toBe("eu.example.com");
         expect(getAllowedSrvDomain("example.com")).toBe("example.com");
+        expect(getAllowedSrvDomain("cluster.example.co.uk")).toBe("example.co.uk");
+    });
+
+    it("never allows a public suffix that anyone can register under", () => {
+        // The parent would be co.uk or github.io: attacker.co.uk and attacker.github.io must not pass
+        expect(getAllowedSrvDomain("example.co.uk")).toBe("example.co.uk");
+        expect(getAllowedSrvDomain("myname.github.io")).toBe("myname.github.io");
+        expect(getAllowedSrvDomain("localhost")).toBe("localhost");
     });
 });
 
@@ -69,6 +80,16 @@ describe("getServerURL", () => {
         await expect(getServerURL("couchbases://cluster.example.com")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
     });
 
+    it("refuses servers under the public suffix of a host that is itself a registered domain", async () => {
+        answer(["attacker.co.uk."]);
+        await expect(getServerURL("couchbases://example.co.uk")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
+        answer(["attacker.github.io."]);
+        await expect(getServerURL("couchbases://myname.github.io")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
+
+        answer(["node1.example.co.uk."]);
+        await expect(getServerURL("couchbases://example.co.uk")).resolves.toEqual(["node1.example.co.uk"]);
+    });
+
     it("uses the host itself when it has no SRV records", async () => {
         answer("ENOTFOUND");
         await expect(getServerURL("couchbases://cluster.example.com")).resolves.toEqual(["cluster.example.com"]);
@@ -77,5 +98,22 @@ describe("getServerURL", () => {
     it("does not look up SRV records for an IP address", async () => {
         await expect(getServerURL("couchbases://127.0.0.1")).resolves.toEqual(["127.0.0.1"]);
         expect(resolveSrv).not.toHaveBeenCalled();
+    });
+});
+
+describe("getServerEndpoints", () => {
+    it("keeps the SRV record's port, which the SDK connects to", async () => {
+        answer(["node1.example.com.:12345", "node2.example.com."]);
+        await expect(getServerEndpoints("couchbases://cluster.example.com")).resolves.toEqual(["node1.example.com:12345", "node2.example.com:11207"]);
+    });
+
+    it("refuses an SRV answer outside the domain, like getServerURL", async () => {
+        answer(["attacker.example.net.:11207"]);
+        await expect(getServerEndpoints("couchbases://cluster.example.com")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
+    });
+
+    it("uses the host as written, with its own port, when it has no SRV records", async () => {
+        answer("ENOTFOUND");
+        await expect(getServerEndpoints("couchbases://cluster.example.com:21207")).resolves.toEqual(["cluster.example.com:21207"]);
     });
 });

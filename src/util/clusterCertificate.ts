@@ -1,7 +1,7 @@
 import * as net from "net";
 import * as tls from "tls";
 import { IConnection } from "../types/IConnection";
-import { UntrustedSrvRecordError, getServerURL } from "./apis/NSLookup";
+import { UntrustedSrvRecordError, getServerEndpoints } from "./apis/NSLookup";
 import { UntrustedCertificateError, getCertificateErrorCode, getTlsOptions, untrustedCertificateMessage } from "./connectionAuth";
 
 export const CERTIFICATE_CHECK_TIMEOUT_MS = 10000;
@@ -39,12 +39,13 @@ export async function checkClusterCertificate(connection: IConnection, timeoutMs
     }
     // One deadline for the DNS lookup and the handshake together
     const deadline = Date.now() + timeoutMs;
-    // Resolves DNS SRV records like the REST calls do, and refuses an answer outside the cluster's domain
+    // Resolves DNS SRV records like the REST calls and the SDK do (with the SRV port the SDK connects to),
+    // and refuses an answer outside the cluster's domain
     let lookupTimer: NodeJS.Timeout | undefined;
     let servers: string[] | undefined;
     try {
         servers = await Promise.race([
-            getServerURL(connection.url),
+            getServerEndpoints(connection.url),
             new Promise<undefined>((resolve) => { lookupTimer = setTimeout(() => resolve(undefined), timeoutMs); }),
         ]);
     } finally {

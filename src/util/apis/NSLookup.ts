@@ -1,5 +1,6 @@
 import * as dns from 'dns';
 import * as net from 'net';
+import { getDomain } from 'tldts';
 import { logger } from '../../logger/logger';
 import { Memory } from '../util';
 import { Constants } from '../constants';
@@ -27,15 +28,19 @@ const isWithinDomain = (name: string, domain: string): boolean => name === domai
  * The domain the servers of a DNS SRV answer must be in. DNS answers are not authenticated, so a spoofed answer
  * could name the attacker's own domain, whose certificate is valid for it and passes TLS verification.
  * Capella: anywhere under cloud.couchbase.com. Other hosts: the host's parent domain (cluster.example.com allows
- * node1.example.com), or the host itself when it has only two labels (example.com allows node1.example.com).
+ * node1.example.com), but never wider than the host's registered domain, so a public suffix that anyone can register
+ * under is never trusted (example.co.uk allows only names under example.co.uk, not attacker.co.uk; the same for
+ * myname.github.io).
  */
 export const getAllowedSrvDomain = (host: string): string => {
     const name = normalizeName(host);
     if (isWithinDomain(name, CAPELLA_DOMAIN)) {
         return CAPELLA_DOMAIN;
     }
-    const labels = name.split('.');
-    return labels.length >= 3 ? labels.slice(1).join('.') : name;
+    // The registered domain from the public suffix list, private suffixes such as github.io included
+    const registered = getDomain(name, { allowPrivateDomains: true });
+    const parent = name.split('.').slice(1).join('.');
+    return registered && parent && isWithinDomain(parent, registered) ? parent : name;
 };
 
 /** Thrown when DNS names servers outside the cluster's domain: the answer may be spoofed, so nothing connects. */
@@ -48,10 +53,16 @@ export class UntrustedSrvRecordError extends Error {
     }
 }
 
-async function lookupSrvServers(host: string): Promise<string[]> {
+interface ClusterServer {
+    name: string;
+    // The port from the SRV record; undefined for the fallback, whose name may carry its own port
+    port?: number;
+}
+
+async function lookupSrvServers(host: string): Promise<ClusterServer[]> {
     try {
         const srvRecords = await resolveSrvAsync(`_couchbases._tcp.${host}`);
-        return srvRecords.map((record) => normalizeName(record.name));
+        return srvRecords.map((record) => ({ name: normalizeName(record.name), port: record.port }));
     } catch (err) {
         logger.debug(`SRV lookup failed for ${host}, falling back to direct URL`);
         return [];
@@ -62,14 +73,14 @@ async function lookupSrvServers(host: string): Promise<string[]> {
  * The cluster's servers: the DNS SRV answer for the host (Capella and other clusters that publish SRV records),
  * else the host itself. Throws UntrustedSrvRecordError when the answer names a server outside the host's domain.
  */
-export async function getServerURL(url: string): Promise<string[]> {
+async function getClusterServers(url: string): Promise<ClusterServer[]> {
     const host = url.replace('couchbases://', '');
     // An IP address has no SRV records, and no domain to check the answer against
     if (!net.isIP(host)) {
         const servers = await lookupSrvServers(host);
         if (servers.length > 0) {
             const domain = getAllowedSrvDomain(host);
-            const outside = servers.filter((server) => !isWithinDomain(server, domain));
+            const outside = servers.map((server) => server.name).filter((name) => !isWithinDomain(name, domain));
             if (outside.length > 0) {
                 logger.error(`Refusing the DNS SRV answer for ${host}: ${outside.join(', ')} not under ${domain}`);
                 throw new UntrustedSrvRecordError(host, outside, domain);
@@ -78,7 +89,20 @@ export async function getServerURL(url: string): Promise<string[]> {
         }
     }
     // Fallback to original URL if lookup fails or returns no results
-    return [url.replace('couchbases://', '').replace('couchbase://', '')];
+    return [{ name: url.replace('couchbases://', '').replace('couchbase://', '') }];
+}
+
+/** The cluster's server names, for the REST calls, which use the services' own ports. See getClusterServers. */
+export async function getServerURL(url: string): Promise<string[]> {
+    return (await getClusterServers(url)).map((server) => server.name);
+}
+
+/**
+ * The cluster's servers with the Data service port the SDK will use: name:port from the SRV record, else the
+ * host as written in the connection string (with its port, if any). See getClusterServers.
+ */
+export async function getServerEndpoints(url: string): Promise<string[]> {
+    return (await getClusterServers(url)).map((server) => server.port ? `${server.name}:${server.port}` : server.name);
 }
 
 export function getFTSNodes(): string[] {

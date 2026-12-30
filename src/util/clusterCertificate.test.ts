@@ -19,7 +19,7 @@ jest.mock("./apis/NSLookup", () => {
         ...actual,
         // A host named slow-dns never resolves, like a DNS server that doesn't answer;
         // spoofed-dns gets an SRV answer outside its domain
-        getServerURL: (url: string) => url.includes("slow-dns") ? new Promise(() => undefined)
+        getServerEndpoints: (url: string) => url.includes("slow-dns") ? new Promise(() => undefined)
             : url.includes("spoofed-dns") ? Promise.reject(new actual.UntrustedSrvRecordError("spoofed-dns.example.com", ["attacker.example.net"], "example.com"))
             : Promise.resolve([url.replace(/^couchbases?:\/\//, "")]),
     };
