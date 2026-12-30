@@ -69,14 +69,60 @@ async function lookupSrvServers(host: string): Promise<ClusterServer[]> {
     }
 }
 
+// enable_dns_srv values that turn the SDK's SRV lookup off. The SDK reads the last enable_dns_srv option, and only
+// these exact values: FALSE or 0 leave its lookup on
+const SRV_OFF_VALUES = ['false', 'off', 'no'];
+
+const unescapeOption = (text: string): string => {
+    try {
+        return decodeURIComponent(text);
+    } catch {
+        return text;
+    }
+};
+
+/**
+ * The host name to look up SRV records for, read the way the SDK reads the connection string: its JavaScript parser
+ * (couchbase/dist/connspec.js) splits the hosts and decodes the options, then its C++ parser ends a host name at a
+ * bootstrap mode (=cccp) and looks up SRV records when there is exactly one host name.
+ * couchbases://user@cluster.example.com:11207/?network=external gives cluster.example.com.
+ * Undefined when there is nothing to look up: a list of hosts or enable_dns_srv turned off (the SDK doesn't look up
+ * SRV records then either), an IP address (no SRV records, and no domain to check the answer against), or couchbase://.
+ */
+export const getSrvLookupHost = (url: string): string | undefined => {
+    const rest = url.trim().replace(/^couchbases:\/\//i, '');
+    // Without TLS, as before: no _couchbases SRV lookup
+    if (/^couchbase:\/\//i.test(rest)) {
+        return undefined;
+    }
+    const queryStart = rest.indexOf('?');
+    const options = queryStart >= 0 ? rest.slice(queryStart + 1).split(/[&?]/) : [];
+    const srvOption = options.map(unescapeOption).filter((option) => option.startsWith('enable_dns_srv=')).pop();
+    if (srvOption && SRV_OFF_VALUES.includes(srvOption.slice('enable_dns_srv='.length))) {
+        return undefined;
+    }
+    // The host list ends at the bucket path or the options, and follows any user info
+    const hostList = rest.split(/[/?]/)[0];
+    // The SDK's user info matcher, as written: user:password@ where the password has no @
+    const afterUserInfo = hostList.replace(/^[^/?:]*(:[^/?:@]*)?@/, '');
+    // The SDK's host matcher: [IPv6] or a run without , ; or :, then an optional port (empty entries are skipped);
+    // then a host name ends at a bootstrap mode (=cccp), # or @
+    const names = Array.from(afterUserInfo.matchAll(/(\[[^\]]+\]+|[^;,:]+)(:[0-9]*)?/g), (match) => match[1])
+        .map((host) => host.startsWith('[') ? host : host.split(/[=#@]/)[0].trim())
+        .filter(Boolean);
+    if (names.length !== 1 || names[0].startsWith('[') || net.isIP(names[0])) {
+        return undefined;
+    }
+    return names[0];
+};
+
 /**
  * The cluster's servers: the DNS SRV answer for the host (Capella and other clusters that publish SRV records),
  * else the host itself. Throws UntrustedSrvRecordError when the answer names a server outside the host's domain.
  */
 async function getClusterServers(url: string): Promise<ClusterServer[]> {
-    const host = url.replace('couchbases://', '');
-    // An IP address has no SRV records, and no domain to check the answer against
-    if (!net.isIP(host)) {
+    const host = getSrvLookupHost(url);
+    if (host) {
         const servers = await lookupSrvServers(host);
         if (servers.length > 0) {
             const domain = getAllowedSrvDomain(host);

@@ -281,7 +281,7 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
           }
           if (!certificateError) {
             try {
-              const host = connectionUrl.replace(/^couchbases?:\/\//, '');
+              const host = String(connectionUrl).trim().replace(/^couchbases?:\/\//i, '');
               const testConnection: IConnection = {
                 url: Constants.prefixSecureURL + host,
                 username: getCertificateName(message.certificatePath),
@@ -646,7 +646,7 @@ async function testJwtConnection(message: any): Promise<string> {
   if (message.bucketName) {
     lines.push('[WARN]: SDK Doctor does not support OAuth 2.0 (JWT) yet; testing the connection only');
   }
-  const host = String(message.connectionUrl ?? "").replace(/^couchbases?:\/\//, '');
+  const host = String(message.connectionUrl ?? "").trim().replace(/^couchbases?:\/\//i, '');
   const connection: IConnection = {
     url: Constants.prefixSecureURL + host,
     username: String(message.oauthClientId).trim(),
