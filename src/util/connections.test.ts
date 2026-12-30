@@ -8,6 +8,7 @@ import { Constants } from "./constants";
 import { Global, Memory } from "./util";
 import { IConnection } from "../types/IConnection";
 import { SdkDoctorRunner } from "../tools/SDKDocterRunner";
+import { UntrustedSrvRecordError } from "./apis/NSLookup";
 
 const mockPanel: { onMessage?: (message: any) => Promise<void>; disposed: number } = { disposed: 0 };
 jest.mock("vscode", () => ({
@@ -247,6 +248,16 @@ describe("password connections and the cluster's TLS certificate", () => {
         expect(mockedConnect.mock.calls[0][1].security).toEqual({ trustStorePath: caPath });
         // As the Connect command does, so search doesn't use the previous cluster's nodes
         expect(mockOverview).toHaveBeenCalledWith(true);
+    });
+
+    it("refuses to connect when DNS names servers outside the cluster's domain, with its own message", async () => {
+        mockCheckCertificate.mockRejectedValueOnce(new UntrustedSrvRecordError("cb.abcd.cloud.couchbase.com", ["attacker.example.net"], "cloud.couchbase.com"));
+
+        await mockPanel.onMessage!(passwordSubmit);
+        await settle();
+
+        expect(mockedConnect).not.toHaveBeenCalled();
+        expect(mockedError).toHaveBeenCalledWith(expect.stringMatching(/DNS returned servers outside cloud\.couchbase\.com/), { modal: true });
     });
 
     it("saves the chosen CA without the live cluster that the saved connection object can carry", async () => {

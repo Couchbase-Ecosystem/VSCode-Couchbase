@@ -8,14 +8,22 @@ import { AddressInfo } from "net";
 import axios from "axios";
 import { IConnection } from "../types/IConnection";
 import { checkClusterCertificate, getCertificateProblem, getFirstEndpoint } from "./clusterCertificate";
+import { UntrustedSrvRecordError } from "./apis/NSLookup";
 import { UntrustedCertificateError, getCertificateErrorCode, getRestAuth } from "./connectionAuth";
 
 jest.mock("couchbase", () => ({ CertificateAuthenticator: class {}, JwtAuthenticator: class {} }));
 // NSLookup reads the cluster overview from VS Code's memory; the check only needs the host
-jest.mock("./apis/NSLookup", () => ({
-    // A host named slow-dns never resolves, like a DNS server that doesn't answer
-    getServerURL: (url: string) => url.includes("slow-dns") ? new Promise(() => undefined) : Promise.resolve([url.replace(/^couchbases?:\/\//, "")]),
-}));
+jest.mock("./apis/NSLookup", () => {
+    const actual = jest.requireActual("./apis/NSLookup");
+    return {
+        ...actual,
+        // A host named slow-dns never resolves, like a DNS server that doesn't answer;
+        // spoofed-dns gets an SRV answer outside its domain
+        getServerURL: (url: string) => url.includes("slow-dns") ? new Promise(() => undefined)
+            : url.includes("spoofed-dns") ? Promise.reject(new actual.UntrustedSrvRecordError("spoofed-dns.example.com", ["attacker.example.net"], "example.com"))
+            : Promise.resolve([url.replace(/^couchbases?:\/\//, "")]),
+    };
+});
 
 const fixture = (name: string) => path.join(__dirname, "testFixtures", "tls", name);
 const rightCa = fixture("test-ca.pem");
@@ -142,6 +150,11 @@ describe("checkClusterCertificate", () => {
             sockets.forEach((socket) => socket.destroy());
             await close(silent);
         }
+    });
+
+    it("refuses a DNS answer outside the cluster's domain before connecting anywhere", async () => {
+        await expect(checkClusterCertificate({ ...passwordConnection(), url: "couchbases://spoofed-dns.example.com" })).rejects.toBeInstanceOf(UntrustedSrvRecordError);
+        expect(await getCertificateProblem({ ...passwordConnection(), url: "couchbases://spoofed-dns.example.com" })).toMatch(/DNS returned servers outside example\.com/);
     });
 
     it("counts the DNS lookup in the timeout", async () => {

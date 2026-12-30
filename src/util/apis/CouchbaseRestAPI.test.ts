@@ -5,6 +5,7 @@ import { getServerURL } from "./NSLookup";
 
 jest.mock("axios");
 jest.mock("./NSLookup", () => ({
+    ...jest.requireActual("./NSLookup"),
     getServerURL: jest.fn(async () => ["node1.example.com"]),
     getFTSNodes: jest.fn(() => []),
 }));

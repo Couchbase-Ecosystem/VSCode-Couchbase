@@ -1,7 +1,7 @@
 import * as net from "net";
 import * as tls from "tls";
 import { IConnection } from "../types/IConnection";
-import { getServerURL } from "./apis/NSLookup";
+import { UntrustedSrvRecordError, getServerURL } from "./apis/NSLookup";
 import { UntrustedCertificateError, getCertificateErrorCode, getTlsOptions, untrustedCertificateMessage } from "./connectionAuth";
 
 export const CERTIFICATE_CHECK_TIMEOUT_MS = 10000;
@@ -29,8 +29,9 @@ export const getFirstEndpoint = (server: string): { host: string; port: number }
 /**
  * Checks the cluster's TLS certificate the way the REST calls and the SDK will, before any credentials are sent,
  * so an untrusted certificate gives a clear error instead of an SDK connect() that never settles.
- * Throws UntrustedCertificateError when the certificate is refused. Other failures (connection refused, timeout,
- * DNS) are left to the SDK to report as before. Connections without TLS are not checked.
+ * Throws UntrustedCertificateError when the certificate is refused, and UntrustedSrvRecordError when DNS names
+ * servers outside the cluster's domain (a possibly spoofed answer). Other failures (connection refused, timeout,
+ * DNS errors) are left to the SDK to report as before. Connections without TLS are not checked.
  */
 export async function checkClusterCertificate(connection: IConnection, timeoutMs = CERTIFICATE_CHECK_TIMEOUT_MS): Promise<void> {
     if (!connection.isSecure) {
@@ -38,13 +39,17 @@ export async function checkClusterCertificate(connection: IConnection, timeoutMs
     }
     // One deadline for the DNS lookup and the handshake together
     const deadline = Date.now() + timeoutMs;
-    // Resolves Capella's DNS SRV records like the REST calls do
+    // Resolves DNS SRV records like the REST calls do, and refuses an answer outside the cluster's domain
     let lookupTimer: NodeJS.Timeout | undefined;
-    const servers = await Promise.race([
-        getServerURL(connection.url),
-        new Promise<undefined>((resolve) => { lookupTimer = setTimeout(() => resolve(undefined), timeoutMs); }),
-    ]);
-    clearTimeout(lookupTimer);
+    let servers: string[] | undefined;
+    try {
+        servers = await Promise.race([
+            getServerURL(connection.url),
+            new Promise<undefined>((resolve) => { lookupTimer = setTimeout(() => resolve(undefined), timeoutMs); }),
+        ]);
+    } finally {
+        clearTimeout(lookupTimer);
+    }
     const remainingMs = deadline - Date.now();
     if (!servers || remainingMs <= 0) {
         // The lookup took too long: the SDK reports that
@@ -90,15 +95,15 @@ export async function checkClusterCertificate(connection: IConnection, timeoutMs
 }
 
 /**
- * Why a tool can't verify the cluster's certificate (a message that says to add the CA), or undefined when it can,
- * or when the check could not reach the cluster (the tool then reports that itself).
+ * Why a tool can't verify the cluster (a message that says to add the CA, or that DNS may be spoofed), or undefined
+ * when it can, or when the check could not reach the cluster (the tool then reports that itself).
  */
 export async function getCertificateProblem(connection: IConnection): Promise<string | undefined> {
     try {
         await checkClusterCertificate(connection);
         return undefined;
     } catch (err) {
-        if (err instanceof UntrustedCertificateError) {
+        if (err instanceof UntrustedCertificateError || err instanceof UntrustedSrvRecordError) {
             return err.message;
         }
         return undefined;

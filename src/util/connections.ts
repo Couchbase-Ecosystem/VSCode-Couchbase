@@ -30,6 +30,7 @@ import ConnectionEvents from "./events/connectionEvents";
 import { SdkDoctorRunner } from "../tools/SDKDocterRunner";
 import { UntrustedCertificateError, getCertificateErrorCode, getCertificateName, getConnectOptions, isCertificateAuth, isJwtAuth, isPasswordAuth, untrustedCertificateMessage, usesDifferentCaFile, usesDifferentCertificateFiles, validateCaFile, validateCertificateFiles } from "./connectionAuth";
 import { checkClusterCertificate } from "./clusterCertificate";
+import { UntrustedSrvRecordError } from "./apis/NSLookup";
 import { JwtSession, OAuthSettings, buildTokenRequest, getActiveJwtSession, requestAccessToken, setActiveJwtSession } from "./jwtCredentials";
 
 export function getConnectionId(connection: Pick<IConnection, "url" | "username" | "authType">) {
@@ -368,6 +369,11 @@ const CHOOSE_CA = "Choose CA Certificate...";
 
 async function handleConnectionError(err: any, connection?: IConnection, offerCaChoice = false) {
   let answer;
+  // DNS named servers outside the cluster's domain: nothing was sent, and choosing a CA wouldn't help
+  if (err instanceof UntrustedSrvRecordError) {
+    await vscode.window.showErrorMessage(`Could not connect${connection ? ` to ${connection.connectionIdentifier}` : ""}: ${err.message}`, { modal: true });
+    return;
+  }
   // An untrusted cluster certificate, found by checkClusterCertificate or by a REST call
   const certificateCode = err instanceof UntrustedCertificateError ? err.code : getCertificateErrorCode(err);
   if (connection && certificateCode) {
