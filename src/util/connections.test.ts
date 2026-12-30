@@ -323,6 +323,23 @@ describe("password connections and the cluster's TLS certificate", () => {
 
         await mockPanel.onMessage!({ command: "testConnection", connectionUrl: "couchbase://127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "travel-sample", isSecure: true, authType: "password", caPath });
 
+        expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ url: "couchbases://127.0.0.1", isSecure: true, caPath }));
         expect(run).toHaveBeenCalledWith("couchbases://127.0.0.1", true, "travel-sample", "Administrator", "s3cret", expect.any(Function), caPath);
+    });
+
+    it("Test Connection with a bucket refuses a spoofed DNS answer or an untrusted certificate before SDK Doctor gets the password", async () => {
+        const run = SdkDoctorRunner.run as jest.Mock;
+        const panel = (vscode.window.createWebviewPanel as jest.Mock).mock.results.at(-1)!.value;
+        const message = { command: "testConnection", connectionUrl: "couchbases://cb.abcd.cloud.couchbase.com", username: "Administrator", password: "s3cret", bucketName: "travel-sample", isSecure: true, authType: "password", caPath: "" };
+
+        mockCheckCertificate.mockRejectedValueOnce(new UntrustedSrvRecordError("cb.abcd.cloud.couchbase.com", ["attacker.example.net"], "cloud.couchbase.com"));
+        await mockPanel.onMessage!(message);
+        expect(panel.webview.postMessage).toHaveBeenLastCalledWith({ command: "testConnectionResult", result: expect.stringMatching(/^\[ERRO\]: Connection Failed .*DNS returned servers outside cloud\.couchbase\.com/) });
+
+        mockCheckCertificate.mockRejectedValueOnce(untrusted());
+        await mockPanel.onMessage!(message);
+        expect(panel.webview.postMessage).toHaveBeenLastCalledWith({ command: "testConnectionResult", result: expect.stringMatching(/add the cluster's CA certificate/) });
+
+        expect(run).not.toHaveBeenCalled();
     });
 });

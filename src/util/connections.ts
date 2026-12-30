@@ -338,6 +338,14 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         }
         return;
       }
+        // SDK Doctor gets the password too: run the same check first, so a spoofed DNS answer or an untrusted
+        // certificate is refused before anything is sent
+        try {
+          await checkClusterCertificate({ url: testUrl, username, connectionIdentifier: '', isSecure: secure, caPath: passwordCaPath });
+        } catch (err) {
+          currentPanel.webview.postMessage({ command: 'testConnectionResult', result: '[ERRO]: Connection Failed ' + err });
+          return;
+        }
         const results: string[] = [];
 
         await SdkDoctorRunner.run(
