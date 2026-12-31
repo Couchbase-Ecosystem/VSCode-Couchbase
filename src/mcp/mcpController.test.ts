@@ -3,6 +3,7 @@
 import { IConnection } from "../types/IConnection";
 
 jest.mock("vscode", () => ({
+    McpStdioServerDefinition: class { constructor(public label: string, public command: string, public args: string[], public env: Record<string, string>) {} },
     EventEmitter: class { event = jest.fn(); fire = jest.fn(); },
     Uri: { file: (p: string) => ({ fsPath: p }), joinPath: (_u: unknown, ...parts: string[]) => ({ fsPath: parts.join("/") }) },
     window: {
@@ -110,5 +111,18 @@ describe("MCPController DNS lifecycle", () => {
         await started;
 
         expect(serverInfo()).toBeUndefined();
+    });
+    it("offers no server definition while a switch's DNS check is pending, then the new connection's", async () => {
+        const definition = () => (controller as any).getServerConfig();
+        expect(definition()).toBeDefined();
+        active = connection("b.example.com");
+        const toB = changed();
+        await settle();
+        // serverInfo still holds A: nothing must start against A under B's name
+        expect(definition()).toBeUndefined();
+        mockLookups.get("couchbases://b.example.com")!.resolve("couchbases://b.example.com?enable_dns_srv=false");
+        await toB;
+        expect(serverInfo()?.connectionUrl).toBe("couchbases://b.example.com");
+        expect(definition()).toBeDefined();
     });
 });

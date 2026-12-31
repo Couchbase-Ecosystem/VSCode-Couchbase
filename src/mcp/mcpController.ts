@@ -406,6 +406,11 @@ export class MCPController {
     if (!activeConnection) {
       return undefined;
     }
+    // A connection switch whose DNS check hasn't finished: serverInfo still holds the previous connection. Offer no
+    // server until the switch publishes the new one, so nothing runs against the previous cluster.
+    if (activeConnection.url !== this.serverInfo.connectionUrl || activeConnection.username !== this.serverInfo.username) {
+      return undefined;
+    }
 
     return new vscode.McpStdioServerDefinition(
       `Couchbase MCP Server (${activeConnection.connectionIdentifier})`,
