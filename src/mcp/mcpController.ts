@@ -118,7 +118,8 @@ export class MCPController {
               vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
               return undefined;
             }
-            return this.getServerConfig() ?? server;
+            // Undefined while a connection switch is pending: then nothing starts, rather than the previous definition
+            return this.getServerConfig();
           },
         })
       );

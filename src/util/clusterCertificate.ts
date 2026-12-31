@@ -1,7 +1,7 @@
 import * as net from "net";
 import * as tls from "tls";
 import { IConnection } from "../types/IConnection";
-import { SRV_LOOKUP_TIMEOUT_MS, UntrustedSrvRecordError, formatConnectionString, resolveCheckedCluster } from "./apis/NSLookup";
+import { ConnectionStringClient, SRV_LOOKUP_TIMEOUT_MS, UntrustedSrvRecordError, formatConnectionString, resolveCheckedCluster } from "./apis/NSLookup";
 import { UntrustedCertificateError, getCertificateErrorCode, getTlsOptions, untrustedCertificateMessage, usesTls } from "./connectionAuth";
 
 export const CERTIFICATE_CHECK_TIMEOUT_MS = 10000;
@@ -16,15 +16,17 @@ const DEFAULT_TLS_PORT = 11207;
  * Throws UntrustedSrvRecordError when DNS names servers outside the cluster's domain (a possibly spoofed answer), and
  * UntrustedCertificateError when the certificate is refused. No DNS answer in time means the host as written. Other failures (connection refused, a server that doesn't answer in time) are left to the SDK to report.
  * Connections without TLS are not checked, and keep their connection string.
+  * client: the form of the returned connection string (see formatConnectionString); "go" for SDK Doctor, which ignores
+ * enable_dns_srv.
  */
-export async function checkClusterCertificate(connection: IConnection, timeoutMs = CERTIFICATE_CHECK_TIMEOUT_MS): Promise<string> {
+export async function checkClusterCertificate(connection: IConnection, timeoutMs = CERTIFICATE_CHECK_TIMEOUT_MS, client: ConnectionStringClient = "sdk"): Promise<string> {
     if (!usesTls(connection)) {
         return connection.url;
     }
     // One deadline for the DNS lookup and the handshake together
     const deadline = Date.now() + timeoutMs;
     const cluster = await resolveCheckedCluster(connection.url, Math.min(SRV_LOOKUP_TIMEOUT_MS, timeoutMs / 2));
-    const connectionString = formatConnectionString(cluster, "sdk");
+    const connectionString = formatConnectionString(cluster, client);
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0 || cluster.servers.length === 0) {
         return connectionString;

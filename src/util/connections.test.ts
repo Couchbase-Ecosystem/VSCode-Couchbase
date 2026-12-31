@@ -52,8 +52,10 @@ jest.mock("./secretService", () => ({
 // The TLS check itself runs against real TLS servers in clusterCertificate.test.ts
 // The check gives the connection string the SDK connects with: the checked servers, without its own SRV lookup
 const checked = (url: string) => `${url}:11207?enable_dns_srv=false`;
-const mockCheckCertificate = jest.fn(async (connection: any) => checked(connection.url) as string);
-jest.mock("./clusterCertificate", () => ({ checkClusterCertificate: (connection: unknown) => mockCheckCertificate(connection) }));
+// SDK Doctor (the Go SDK) ignores enable_dns_srv: a port stops its lookup
+const checkedForGo = (url: string) => `${url}:11207`;
+const mockCheckCertificate = jest.fn(async (connection: any, _timeoutMs?: number, client?: string) => (client === "go" ? checkedForGo(connection.url) : checked(connection.url)) as string);
+jest.mock("./clusterCertificate", () => ({ checkClusterCertificate: (...args: [unknown, number?, string?]) => mockCheckCertificate(...args) }));
 jest.mock("./events/connectionEvents", () => ({ __esModule: true, default: { emitConnectionChanged: jest.fn() } }));
 jest.mock("../tools/SDKDocterRunner", () => ({ SdkDoctorRunner: { run: jest.fn() } }));
 const mockOverview = jest.fn(async (_refresh?: boolean) => ({}));
@@ -161,7 +163,7 @@ describe("password connections and the cluster's TLS certificate", () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
-        mockCheckCertificate.mockImplementation(async (connection: any) => checked(connection.url));
+        mockCheckCertificate.mockImplementation(async (connection: any, _timeoutMs?: number, client?: string) => (client === "go" ? checkedForGo(connection.url) : checked(connection.url)));
         mockGetOverview.mockResolvedValue({});
         mockSecret = "s3cret";
         mockPanel.disposed = 0;
@@ -325,8 +327,9 @@ describe("password connections and the cluster's TLS certificate", () => {
 
         await mockPanel.onMessage!({ command: "testConnection", connectionUrl: "couchbase://127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "travel-sample", isSecure: true, authType: "password", caPath });
 
-        expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ url: "couchbases://127.0.0.1", isSecure: true, caPath }));
-        expect(run).toHaveBeenCalledWith(checked("couchbases://127.0.0.1"), true, "travel-sample", "Administrator", "s3cret", expect.any(Function), caPath);
+        // The Go SDK's form: SDK Doctor ignores enable_dns_srv
+        expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ url: "couchbases://127.0.0.1", isSecure: true, caPath }), undefined, "go");
+        expect(run).toHaveBeenCalledWith(checkedForGo("couchbases://127.0.0.1"), true, "travel-sample", "Administrator", "s3cret", expect.any(Function), caPath);
     });
 
     it("Test Connection with a bucket refuses a spoofed DNS answer or an untrusted certificate before SDK Doctor gets the password", async () => {

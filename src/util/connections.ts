@@ -343,7 +343,8 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         // certificate is refused before anything is sent, and give it the checked servers
         let doctorUrl: string;
         try {
-          doctorUrl = await checkClusterCertificate({ url: testUrl, username, connectionIdentifier: '', isSecure: secure, caPath: passwordCaPath });
+          // In the Go SDK's form: SDK Doctor ignores enable_dns_srv, so a single host gets a port to stop its own lookup
+          doctorUrl = await checkClusterCertificate({ url: testUrl, username, connectionIdentifier: '', isSecure: secure, caPath: passwordCaPath }, undefined, "go");
         } catch (err) {
           currentPanel.webview.postMessage({ command: 'testConnectionResult', result: '[ERRO]: Connection Failed ' + err });
           return;

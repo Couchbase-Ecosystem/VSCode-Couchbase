@@ -15,6 +15,7 @@ jest.mock("vscode", () => ({
         fs: { createDirectory: jest.fn() },
     },
     ConfigurationTarget: { Global: 1 },
+    lm: { registerMcpServerDefinitionProvider: jest.fn(() => ({ dispose: jest.fn() })) },
 }), { virtual: true });
 jest.mock("../logger/logger", () => ({ logger: { info: jest.fn(), debug: jest.fn(), error: jest.fn(), warn: jest.fn() } }));
 jest.mock("./mcpConnectionManager", () => ({
@@ -52,6 +53,7 @@ describe("MCPController DNS lifecycle", () => {
             onActiveConnectionChanged: (callback) => { changed = callback; },
             getActiveConnection: () => active,
         });
+        await controller.activate();
         const started = controller.startServer();
         await settle();
         mockLookups.get("couchbases://a.example.com")!.resolve("couchbases://a.example.com?enable_dns_srv=false");
@@ -124,5 +126,18 @@ describe("MCPController DNS lifecycle", () => {
         await toB;
         expect(serverInfo()?.connectionUrl).toBe("couchbases://b.example.com");
         expect(definition()).toBeDefined();
+    });
+    it("starts nothing when VS Code resolves the definition while a switch's DNS check is pending", async () => {
+        const provider = (vscode as any).lm.registerMcpServerDefinitionProvider.mock.calls[0][1];
+        const oldDefinition = provider.provideMcpServerDefinitions()[0];
+        active = connection("b.example.com");
+        const toB = changed();
+        await settle();
+        const resolving = provider.resolveMcpServerDefinition(oldDefinition);
+        await settle();
+        mockLookups.get("couchbases://a.example.com")!.resolve("couchbases://a.example.com?enable_dns_srv=false");
+        await expect(resolving).resolves.toBeUndefined();
+        mockLookups.get("couchbases://b.example.com")!.resolve("couchbases://b.example.com?enable_dns_srv=false");
+        await toB;
     });
 });

@@ -84,6 +84,11 @@ describe("checkClusterCertificate", () => {
         await expect(checkClusterCertificate({ ...passwordConnection(wrongCa), url })).rejects.toBeInstanceOf(UntrustedCertificateError);
     });
 
+    it("returns the Go form when asked, and still checks the certificate", async () => {
+        await expect(checkClusterCertificate(passwordConnection(rightCa), 2000, "go")).resolves.toBe(`couchbases://127.0.0.1:${port}`);
+        await expect(checkClusterCertificate(passwordConnection(wrongCa), 2000, "go")).rejects.toBeInstanceOf(UntrustedCertificateError);
+    });
+
     it("checks a couchbases:// connection saved before isSecure existed", async () => {
         const legacy = { ...passwordConnection(), isSecure: undefined } as unknown as IConnection;
         await expect(checkClusterCertificate(legacy)).rejects.toBeInstanceOf(UntrustedCertificateError);
