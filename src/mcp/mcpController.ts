@@ -30,11 +30,14 @@ import {
 import { MCPLogIds } from './mcpLogIds';
 import { SecretService } from '../util/secretService';
 import { Constants } from '../util/constants';
-import { isCertificateAuth, isPasswordAuth, passwordOnlyReason } from '../util/connectionAuth';
+import { isCertificateAuth, isPasswordAuth, passwordOnlyReason, usesTls } from '../util/connectionAuth';
 
 export type MCPServerStartupConfig = 'prompt' | 'autoStartEnabled' | 'autoStartDisabled';
 
 type MCPServerInfo = {
+  // The connection's URL as written, which the credentials below belong to
+  connectionUrl: string;
+  // The checked servers for the server's SDK (getCheckedConnectionString)
   connectionString: string;
   username: string;
   password: string;
@@ -95,13 +98,20 @@ export class MCPController {
           },
           resolveMcpServerDefinition: async (server: vscode.McpServerDefinition) => {
             // Just before VS Code starts the server, which can be long after it was set up: check the cluster's
-            // servers again, so the server gets the current ones
-            const activeConnection = this.getActiveConnection();
-            if (!this.serverInfo || !activeConnection) {
-              return server;
+            // servers again, so the server gets the current ones. The URL is the one serverInfo's credentials belong
+            // to, never another connection's during a switch.
+            const serverInfo = this.serverInfo;
+            if (!serverInfo) {
+              // Stopped: don't start it with a definition left from before
+              return undefined;
             }
             try {
-              this.serverInfo.connectionString = await getCheckedConnectionString(activeConnection.url, 'sdk');
+              const connectionString = await getCheckedConnectionString(serverInfo.connectionUrl, 'sdk');
+              // The server may have been stopped or moved to another connection meanwhile
+              if (this.serverInfo !== serverInfo) {
+                return this.getServerConfig();
+              }
+              serverInfo.connectionString = connectionString;
             } catch (err) {
               vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
               return undefined;
@@ -209,7 +219,7 @@ export class MCPController {
   }
 
   private getPasswordConnectionCa(connection: IConnection): string | undefined {
-    return isPasswordAuth(connection) && connection.isSecure ? connection.caPath : undefined;
+    return isPasswordAuth(connection) && usesTls(connection) ? connection.caPath : undefined;
   }
 
   private async getConnectionPassword(connection: IConnection): Promise<string> {
@@ -253,6 +263,7 @@ export class MCPController {
       }
       const password = await this.getConnectionPassword(activeConnection);
       this.serverInfo = {
+        connectionUrl: activeConnection.url,
         connectionString,
         username: activeConnection.username,
         password,
@@ -325,7 +336,7 @@ export class MCPController {
 
       const envVars = buildMCPEnvironment({
         // The connection string as written, not today's checked servers, which can change before the config is used
-        connectionString: this.getActiveConnection()?.url ?? this.serverInfo!.connectionString,
+        connectionString: this.serverInfo!.connectionUrl,
         username: this.serverInfo!.username,
         password: '<your-password>',
         certificate: this.serverInfo!.certificate,
@@ -513,6 +524,7 @@ export class MCPController {
         }
         const password = await this.getConnectionPassword(activeConnection);
         this.serverInfo = {
+          connectionUrl: activeConnection.url,
           connectionString,
           username: activeConnection.username,
           password,

@@ -10,6 +10,7 @@ import {
     getCliCaArgs,
     getCliCertificateArgs,
     getShellTlsArgs,
+    usesTls,
     getTrustedCas,
     getTrustedCasPem,
     isPasswordAuth,
@@ -398,12 +399,26 @@ describe("getCliCaArgs", () => {
 
 describe("getShellTlsArgs (Couchbase Shell)", () => {
     it("keeps TLS on for secure connections; --disable-tls would send the password without TLS", () => {
-        expect(getShellTlsArgs({ isSecure: true })).toEqual([]);
-        expect(getShellTlsArgs({ isSecure: true, caPath: "/a b/ca.pem" })).toEqual(["--tls-cert-path", '"/a b/ca.pem"']);
+        expect(getShellTlsArgs({ isSecure: true, url: "couchbases://cb.example.com" })).toEqual([]);
+        expect(getShellTlsArgs({ isSecure: true, url: "couchbases://cb.example.com", caPath: "/a b/ca.pem" })).toEqual(["--tls-cert-path", '"/a b/ca.pem"']);
+    });
+
+    it("keeps TLS on for a couchbases:// connection saved before isSecure existed", () => {
+        const legacy = { url: "couchbases://cb.example.com" } as Pick<IConnection, "isSecure" | "url">;
+        expect(getShellTlsArgs(legacy)).toEqual([]);
     });
 
     it("turns TLS off only for connections without TLS", () => {
-        expect(getShellTlsArgs({ isSecure: false })).toEqual(["--disable-tls"]);
+        expect(getShellTlsArgs({ isSecure: false, url: "couchbase://cb.example.com" })).toEqual(["--disable-tls"]);
+    });
+});
+
+describe("usesTls", () => {
+    it("is the isSecure flag, or a couchbases:// URL for connections saved without the flag", () => {
+        expect(usesTls({ isSecure: true, url: "couchbases://h" })).toBe(true);
+        expect(usesTls({ isSecure: false, url: "couchbase://h" })).toBe(false);
+        expect(usesTls({ url: " COUCHBASES://h" } as Pick<IConnection, "isSecure" | "url">)).toBe(true);
+        expect(usesTls({ url: "couchbase://h" } as Pick<IConnection, "isSecure" | "url">)).toBe(false);
     });
 });
 

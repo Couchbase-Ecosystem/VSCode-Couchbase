@@ -28,7 +28,7 @@ import { hasQueryService, hasSearchService } from "./common";
 import { SecretService } from "./secretService";
 import ConnectionEvents from "./events/connectionEvents";
 import { SdkDoctorRunner } from "../tools/SDKDocterRunner";
-import { UntrustedCertificateError, getCertificateErrorCode, getCertificateName, getConnectOptions, isCertificateAuth, isJwtAuth, isPasswordAuth, untrustedCertificateMessage, usesDifferentCaFile, usesDifferentCertificateFiles, validateCaFile, validateCertificateFiles } from "./connectionAuth";
+import { UntrustedCertificateError, getCertificateErrorCode, getCertificateName, getConnectOptions, isCertificateAuth, isJwtAuth, isPasswordAuth, untrustedCertificateMessage, usesDifferentCaFile, usesDifferentCertificateFiles, usesTls, validateCaFile, validateCertificateFiles } from "./connectionAuth";
 import { checkClusterCertificate } from "./clusterCertificate";
 import { UntrustedSrvRecordError } from "./apis/NSLookup";
 import { JwtSession, OAuthSettings, buildTokenRequest, getActiveJwtSession, requestAccessToken, setActiveJwtSession } from "./jwtCredentials";
@@ -82,7 +82,7 @@ async function saveConnection(connection: IConnection): Promise<string> {
     ...(isCertificateAuth(connection) ? { authType, certificatePath, keyPath, caPath } : {}),
     ...(isJwtAuth(connection) ? { authType, caPath, oauth } : {}),
     // A password connection only uses a CA over TLS
-    ...(isPasswordAuth(connection) && isSecure && caPath ? { caPath } : {}),
+    ...(isPasswordAuth(connection) && usesTls(connection) && caPath ? { caPath } : {}),
   };
   const secretService = SecretService.getInstance();
   const password =
@@ -478,7 +478,7 @@ export async function useConnection(connection: IConnection, { offerCaChoice = t
       return status;
     }
   } else {
-    const caError = connection.isSecure ? validateCaFile(connection.caPath) : undefined;
+    const caError = usesTls(connection) ? validateCaFile(connection.caPath) : undefined;
     if (caError) {
       vscode.window.showErrorMessage(`Cannot connect to ${connection.connectionIdentifier}: ${caError}`);
       return status;

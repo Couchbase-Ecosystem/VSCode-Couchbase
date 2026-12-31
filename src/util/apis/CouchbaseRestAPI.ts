@@ -23,7 +23,7 @@ import { ServerOverview } from "./ServerOverview";
 import { getFTSNodes, getServerURL } from "./NSLookup";
 import { BucketOverview } from "./BucketOverview";
 import { SecretService } from "../secretService";
-import { getRestAuth, isCertificateAuth, isJwtAuth } from "../connectionAuth";
+import { getRestAuth, isCertificateAuth, isJwtAuth, usesTls } from "../connectionAuth";
 import { getActiveJwtSession, requestAccessToken } from "../jwtCredentials";
 
 export const WHOAMI_TIMEOUT_MS = 10000;
@@ -70,7 +70,7 @@ export class CouchbaseRestAPI {
                 return undefined;
             }
             let url = (await getServerURL(this.connection.url))[0];
-            url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`) + "/whoami";
+            url = (usesTls(this.connection) ? `https://${url}:18091` : `http://${url}:8091`) + "/whoami";
             const timeout = Math.max(1, deadline - Date.now());
             const content = await axios.get(url, { headers: auth.headers, httpsAgent: auth.httpsAgent, maxRedirects: 0, timeout });
             return content.data;
@@ -95,7 +95,7 @@ export class CouchbaseRestAPI {
             return undefined;
         }
         let url = (await getServerURL(this.connection.url))[0];
-        url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
+        url = (usesTls(this.connection) ? `https://${url}:18091` : `http://${url}:8091`);
         url += "/pools/nodes";
 
         let content = await axios.get(url, {
@@ -121,7 +121,7 @@ export class CouchbaseRestAPI {
             return undefined;
         }
         let url = (await getServerURL(this.connection.url))[0];
-        url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
+        url = (usesTls(this.connection) ? `https://${url}:18091` : `http://${url}:8091`);
         url += `/pools/default/buckets/${bucketName}`;
 
         let content = await axios.get(url, {
@@ -145,7 +145,7 @@ export class CouchbaseRestAPI {
             return undefined;
         }
         let url = (await getServerURL(this.connection.url))[0];
-        url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
+        url = (usesTls(this.connection) ? `https://${url}:18091` : `http://${url}:8091`);
         url += `/pools/default/buckets/${bucketName}/scopes/${scopeName}/collections/${collectionName}/docs?skip=${skip}&limit=${limit}&include_doc=false`;
         if(startDocId && startDocId.length > 0) {
             url += `&startkey=%22${startDocId}%22`;
@@ -176,7 +176,7 @@ export class CouchbaseRestAPI {
             return undefined;
         }
         let url = getFTSNodes()[0];
-        url = (this.connection.isSecure ? `https://${url}:18094` : `http://${url}:8094`);
+        url = (usesTls(this.connection) ? `https://${url}:18094` : `http://${url}:8094`);
         url += `/api/index/${indexName}/query`;
         let content = await axios.post(url, payload, {  
             headers: {
@@ -195,7 +195,7 @@ export class CouchbaseRestAPI {
             return undefined;
         }
         let url = getFTSNodes()[0]
-        url = (this.connection.isSecure ? `https://${url}:18094` : `http://${url}:8094`);
+        url = (usesTls(this.connection) ? `https://${url}:18094` : `http://${url}:8094`);
         url += `/api/index/${indexName}`;
 
         let content = await axios.get(url, {
@@ -216,7 +216,7 @@ export class CouchbaseRestAPI {
             return KVCollectionCount;
         }
         let url = (await getServerURL(this.connection.url))[0];
-        url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
+        url = (usesTls(this.connection) ? `https://${url}:18091` : `http://${url}:8091`);
         url += `/pools/default/stats/range/`;
 
         const payload = JSON.stringify([
@@ -269,7 +269,7 @@ export class CouchbaseRestAPI {
             return undefined;
         }
         let url = (await getServerURL(this.connection.url))[0];
-        url = (this.connection.isSecure ? `https://${url}:18091` : `http://${url}:8091`);
+        url = (usesTls(this.connection) ? `https://${url}:18091` : `http://${url}:8091`);
         url += `/pools/default/buckets/${bucketName}/scopes/${scopeName}/collections/${collectionName}/docs/${documentId}`;
         let content = await axios.get(url, {
             method: "GET",

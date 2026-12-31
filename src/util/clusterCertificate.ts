@@ -2,7 +2,7 @@ import * as net from "net";
 import * as tls from "tls";
 import { IConnection } from "../types/IConnection";
 import { SRV_LOOKUP_TIMEOUT_MS, UntrustedSrvRecordError, formatConnectionString, resolveCheckedCluster } from "./apis/NSLookup";
-import { UntrustedCertificateError, getCertificateErrorCode, getTlsOptions, untrustedCertificateMessage } from "./connectionAuth";
+import { UntrustedCertificateError, getCertificateErrorCode, getTlsOptions, untrustedCertificateMessage, usesTls } from "./connectionAuth";
 
 export const CERTIFICATE_CHECK_TIMEOUT_MS = 10000;
 // The Data service's TLS port, which the SDK needs anyway
@@ -18,8 +18,7 @@ const DEFAULT_TLS_PORT = 11207;
  * Connections without TLS are not checked, and keep their connection string.
  */
 export async function checkClusterCertificate(connection: IConnection, timeoutMs = CERTIFICATE_CHECK_TIMEOUT_MS): Promise<string> {
-    // A couchbases:// URL is TLS too: connections saved before isSecure existed don't have it
-    if (!connection.isSecure && !/^couchbases:\/\//i.test(connection.url.trim())) {
+    if (!usesTls(connection)) {
         return connection.url;
     }
     // One deadline for the DNS lookup and the handshake together

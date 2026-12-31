@@ -12,6 +12,13 @@ export const isJwtAuth = (connection: Pick<IConnection, "authType">): boolean =>
     connection.authType === "jwt";
 
 /** Connections without an authType were saved before certificate login existed and use a password. */
+/**
+ * Whether the connection uses TLS: its isSecure flag, or a couchbases:// URL. Connections saved before isSecure
+ * existed don't have the flag, and must never fall back to plain text.
+ */
+export const usesTls = (connection: Pick<IConnection, "isSecure" | "url">): boolean =>
+    Boolean(connection.isSecure) || /^couchbases:\/\//i.test((connection.url ?? "").trim());
+
 export const isPasswordAuth = (connection: Pick<IConnection, "authType">): boolean =>
     !isCertificateAuth(connection) && !isJwtAuth(connection);
 
@@ -319,8 +326,8 @@ export const getCliCaArgs = (connection: Pick<IConnection, "caPath">, flag: stri
  * TLS options for Couchbase Shell. --disable-tls makes it connect without TLS at all (plain ports), so it is only for
  * connections without TLS. Over TLS cbsh verifies the cluster: against the connection's CA, else its bundled CAs and Capella's.
  */
-export const getShellTlsArgs = (connection: Pick<IConnection, "isSecure" | "caPath">): string[] =>
-    connection.isSecure ? getCliCaArgs(connection, "--tls-cert-path") : ["--disable-tls"];
+export const getShellTlsArgs = (connection: Pick<IConnection, "isSecure" | "url" | "caPath">): string[] =>
+    usesTls(connection) ? getCliCaArgs(connection, "--tls-cert-path") : ["--disable-tls"];
 
 /** Checks the optional CA file of a connection. Returns an error message, or undefined when it looks valid. */
 export const validateCaFile = (caPath?: string): string | undefined => {
