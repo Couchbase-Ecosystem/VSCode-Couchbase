@@ -33,6 +33,11 @@ jest.mock("../util/DependencyDownloaderUtils/CBTool", () => ({
     CBTools: { getTool: () => ({ path: "/tools/bin" }) },
     Type: {},
 }));
+// The checked servers each tool gets, in that tool's form; the forms are tested in NSLookup.test.ts
+const mockCheckedConnectionString = jest.fn(async (url: string, client: string) => `${url}/checked-for-${client}`);
+jest.mock("../util/apis/NSLookup", () => ({
+    getCheckedConnectionString: (url: string, client: string) => mockCheckedConnectionString(url, client),
+}));
 
 const certificateConnection: IConnection = {
     url: "couchbases://localhost",
@@ -84,6 +89,12 @@ const importData: ICBImportData = {
 };
 
 describe("Data Import (cbimport)", () => {
+    it("connects to the checked servers, in the form cbimport reads", async () => {
+        useConnection(securePasswordConnection);
+        await run(CBImport.import(importData, context));
+        expect(mockSentText[0]).toContain("-c couchbases://localhost/checked-for-management ");
+    });
+
     it("verifies the cluster with the connection's CA", async () => {
         useConnection(certificateConnection);
         await run(CBImport.import(importData, context));
@@ -137,6 +148,12 @@ describe("Data Import (cbimport)", () => {
 describe("Data Export (cbexport)", () => {
     const exportAll = () => CBExport.export("test", ["All Scopes"], [], "/out", "key", "scope", "collection", "lines", "2", false, context);
 
+    it("connects to the checked servers, in the form cbexport reads", async () => {
+        useConnection(securePasswordConnection);
+        await run(exportAll());
+        expect(mockSentText[0]).toContain("-c couchbases://localhost/checked-for-management ");
+    });
+
     it("verifies the cluster with the connection's CA", async () => {
         useConnection(certificateConnection);
         await run(exportAll());
@@ -187,6 +204,20 @@ describe("Data Export (cbexport)", () => {
 describe("MongoDB migration (cbmigrate mongo)", () => {
     const migrate = () => MDBToCB.export("mongodb://localhost", "shop", ["orders"], "", "test", "demo_shop");
 
+    it("connects to the checked servers, in the form the Go SDK reads", async () => {
+        useConnection(securePasswordConnection);
+        await migrate();
+        expect(mockSentText[0]).toContain("--cb-cluster couchbases://localhost/checked-for-go ");
+    });
+
+    it("starts nothing when the DNS answer is refused", async () => {
+        useConnection(securePasswordConnection);
+        mockCheckedConnectionString.mockRejectedValueOnce(new Error("DNS returned servers outside example.com"));
+        await migrate();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith("MongoDB migration: DNS returned servers outside example.com");
+        expect(vscode.window.createTerminal).not.toHaveBeenCalled();
+    });
+
     it("logs in with the client certificate and trusts the connection's CA", async () => {
         useConnection(certificateConnection);
         await migrate();
@@ -223,6 +254,12 @@ describe("MongoDB migration (cbmigrate mongo)", () => {
 describe("DynamoDB migration (cbmigrate dynamodb)", () => {
     const migrate = () =>
         DynamoDBToCb.export(true, "default", "us-east-1", ["orders"], "", "", "test", "demo_shop", "", false);
+
+    it("connects to the checked servers, in the form the Go SDK reads", async () => {
+        useConnection(securePasswordConnection);
+        await migrate();
+        expect(mockSentText[0]).toContain("--cb-cluster couchbases://localhost/checked-for-go ");
+    });
 
     it("logs in with the client certificate and trusts the connection's CA", async () => {
         useConnection(certificateConnection);

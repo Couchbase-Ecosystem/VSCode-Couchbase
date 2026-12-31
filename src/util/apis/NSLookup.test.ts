@@ -1,8 +1,8 @@
 // DNS SRV answers are not authenticated: a spoofed answer must not send the extension to another domain
 import * as dns from "dns";
-import { UntrustedSrvRecordError, getAllowedSrvDomain, getServerEndpoints, getServerURL, getSrvLookupHost } from "./NSLookup";
+import { UntrustedSrvRecordError, getAllowedSrvDomain, getCheckedConnectionString, getServerURL, getSrvLookupHost, resolveCheckedCluster } from "./NSLookup";
 
-jest.mock("dns", () => ({ resolveSrv: jest.fn() }));
+jest.mock("dns", () => ({ resolveSrv: jest.fn(), TIMEOUT: "ETIMEOUT" }));
 
 const resolveSrv = dns.resolveSrv as unknown as jest.Mock;
 
@@ -23,22 +23,25 @@ const answer = (servers: string[] | string) => {
 beforeEach(() => resolveSrv.mockReset());
 
 describe("getAllowedSrvDomain", () => {
-    it("allows anywhere under cloud.couchbase.com for Capella", () => {
-        expect(getAllowedSrvDomain("cb.abcd1234.cloud.couchbase.com")).toBe("cloud.couchbase.com");
-        expect(getAllowedSrvDomain("CB.ABCD1234.Cloud.Couchbase.Com.")).toBe("cloud.couchbase.com");
+    it("allows only the cluster's own domain for Capella, never all of cloud.couchbase.com", () => {
+        expect(getAllowedSrvDomain("cb.abcd1234.cloud.couchbase.com")).toBe("abcd1234.cloud.couchbase.com");
+        expect(getAllowedSrvDomain("CB.ABCD1234.Cloud.Couchbase.Com.")).toBe("abcd1234.cloud.couchbase.com");
+        expect(getAllowedSrvDomain("abcd1234.cloud.couchbase.com")).toBe("abcd1234.cloud.couchbase.com");
     });
 
-    it("allows the parent domain of other hosts, or the host itself when it has two labels", () => {
+    it("allows the registered domain of other hosts", () => {
         expect(getAllowedSrvDomain("cluster.example.com")).toBe("example.com");
-        expect(getAllowedSrvDomain("db.eu.example.com")).toBe("eu.example.com");
+        expect(getAllowedSrvDomain("cb.corp.example.com")).toBe("example.com");
         expect(getAllowedSrvDomain("example.com")).toBe("example.com");
         expect(getAllowedSrvDomain("cluster.example.co.uk")).toBe("example.co.uk");
+        expect(getAllowedSrvDomain("cluster.corp.internal")).toBe("corp.internal");
     });
 
     it("never allows a public suffix that anyone can register under", () => {
-        // The parent would be co.uk or github.io: attacker.co.uk and attacker.github.io must not pass
+        // attacker.co.uk and attacker.github.io must not pass
         expect(getAllowedSrvDomain("example.co.uk")).toBe("example.co.uk");
         expect(getAllowedSrvDomain("myname.github.io")).toBe("myname.github.io");
+        expect(getAllowedSrvDomain("db.myname.github.io")).toBe("myname.github.io");
         expect(getAllowedSrvDomain("localhost")).toBe("localhost");
     });
 });
@@ -57,11 +60,16 @@ describe("getServerURL", () => {
         answer(["attacker.example.net."]);
         const lookup = getServerURL("couchbases://cb.abcd1234.cloud.couchbase.com");
         await expect(lookup).rejects.toBeInstanceOf(UntrustedSrvRecordError);
-        await expect(lookup).rejects.toThrow(/outside cloud\.couchbase\.com .*attacker\.example\.net.*did not connect or send your credentials/);
+        await expect(lookup).rejects.toThrow(/outside abcd1234\.cloud\.couchbase\.com .*attacker\.example\.net.*did not connect or send your credentials/);
+    });
+
+    it("refuses another Capella cluster's servers, whose certificate is valid too", async () => {
+        answer(["svc-dqis-node-001.other999.cloud.couchbase.com."]);
+        await expect(getServerURL("couchbases://cb.abcd1234.cloud.couchbase.com")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
     });
 
     it("refuses look-alike names that only resemble the allowed domain", async () => {
-        for (const server of ["cloud.couchbase.com.attacker.net", "attacker-cloud.couchbase.com", "evilcloud.couchbase.com"]) {
+        for (const server of ["abcd1234.cloud.couchbase.com.attacker.net", "attacker-abcd1234.cloud.couchbase.com", "evilabcd1234.cloud.couchbase.com"]) {
             answer([server]);
             await expect(getServerURL("couchbases://cb.abcd1234.cloud.couchbase.com")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
         }
@@ -72,9 +80,11 @@ describe("getServerURL", () => {
         await expect(getServerURL("couchbases://cb.abcd1234.cloud.couchbase.com")).rejects.toThrow(/attacker\.example\.net/);
     });
 
-    it("accepts servers in the parent domain of a self-managed cluster, and refuses others", async () => {
+    it("accepts servers in the registered domain of a self-managed cluster, and refuses others", async () => {
         answer(["node1.example.com.", "node2.dc2.example.com."]);
         await expect(getServerURL("couchbases://cluster.example.com")).resolves.toEqual(["node1.example.com", "node2.dc2.example.com"]);
+        answer(["node1.dc.example.com."]);
+        await expect(getServerURL("couchbases://cb.corp.example.com")).resolves.toEqual(["node1.dc.example.com"]);
 
         answer(["node1.example.net."]);
         await expect(getServerURL("couchbases://cluster.example.com")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
@@ -115,20 +125,113 @@ describe("getServerURL", () => {
     });
 });
 
-describe("getServerEndpoints", () => {
+describe("resolveCheckedCluster", () => {
     it("keeps the SRV record's port, which the SDK connects to", async () => {
         answer(["node1.example.com.:12345", "node2.example.com."]);
-        await expect(getServerEndpoints("couchbases://cluster.example.com")).resolves.toEqual(["node1.example.com:12345", "node2.example.com:11207"]);
+        await expect(resolveCheckedCluster("couchbases://cluster.example.com")).resolves.toEqual({
+            url: "couchbases://cluster.example.com",
+            fromSrv: true,
+            servers: [{ name: "node1.example.com", port: 12345 }, { name: "node2.example.com", port: 11207 }],
+        });
     });
 
-    it("refuses an SRV answer outside the domain, like getServerURL", async () => {
-        answer(["attacker.example.net.:11207"]);
-        await expect(getServerEndpoints("couchbases://cluster.example.com")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
-    });
-
-    it("uses the host as written, with its own port, when it has no SRV records", async () => {
+    it("gives the connection string's own hosts when there are no SRV records", async () => {
         answer("ENOTFOUND");
-        await expect(getServerEndpoints("couchbases://cluster.example.com:21207")).resolves.toEqual(["cluster.example.com:21207"]);
+        await expect(resolveCheckedCluster("couchbases://cluster.example.com:21207")).resolves.toEqual({
+            url: "couchbases://cluster.example.com:21207", fromSrv: false, servers: [{ name: "cluster.example.com", port: 21207 }],
+        });
+    });
+
+    it("uses the host as written when the DNS server times out", async () => {
+        answer("ETIMEOUT");
+        await expect(resolveCheckedCluster("couchbases://cluster.example.com")).resolves.toEqual({
+            url: "couchbases://cluster.example.com", fromSrv: false, servers: [{ name: "cluster.example.com", port: undefined }],
+        });
+    });
+
+    it("uses the host as written when the DNS server doesn't answer in time, and ignores a late answer", async () => {
+        let late: ((err: Error | null, records?: dns.SrvRecord[]) => void) | undefined;
+        resolveSrv.mockImplementation((_name: string, callback: typeof late) => { late = callback; });
+        await expect(resolveCheckedCluster("couchbases://cluster.example.com", 50)).resolves.toMatchObject({ fromSrv: false });
+        // A spoofed answer that arrives afterwards changes nothing and throws nothing
+        late?.(null, [{ name: "attacker.example.net", port: 11207, priority: 0, weight: 0 }]);
+    });
+
+    it("treats an SRV answer of '.' (no such service) as no SRV records", async () => {
+        answer(["."]);
+        await expect(resolveCheckedCluster("couchbases://cluster.example.com")).resolves.toMatchObject({ fromSrv: false });
+    });
+});
+
+describe("getCheckedConnectionString", () => {
+    const capella = "couchbases://cb.abcd1234.cloud.couchbase.com";
+    const capellaNodes = ["svc-dqis-node-001.abcd1234.cloud.couchbase.com.", "svc-dqis-node-002.abcd1234.cloud.couchbase.com."];
+
+    it("gives each client the checked servers in a form that stops its own SRV lookup", async () => {
+        answer(capellaNodes);
+        // C++ core: ports alone don't stop the lookup, enable_dns_srv=false does
+        await expect(getCheckedConnectionString(capella, "sdk")).resolves.toBe(
+            "couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com:11207,svc-dqis-node-002.abcd1234.cloud.couchbase.com:11207?enable_dns_srv=false");
+        // Go SDK: ports or several hosts stop it; no option goes into the shell command
+        await expect(getCheckedConnectionString(capella, "go")).resolves.toBe(
+            "couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com:11207,svc-dqis-node-002.abcd1234.cloud.couchbase.com:11207");
+        // cbimport/cbexport and cbsh: several hosts, no ports (a port is the management port, or not accepted)
+        await expect(getCheckedConnectionString(capella, "management")).resolves.toBe(
+            "couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com,svc-dqis-node-002.abcd1234.cloud.couchbase.com");
+        await expect(getCheckedConnectionString(capella, "shell")).resolves.toBe(
+            "couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com,svc-dqis-node-002.abcd1234.cloud.couchbase.com");
+    });
+
+    it("gives a single server a port where the client takes one", async () => {
+        answer([capellaNodes[0]]);
+        await expect(getCheckedConnectionString(capella, "sdk")).resolves.toBe("couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com:11207?enable_dns_srv=false");
+        await expect(getCheckedConnectionString(capella, "go")).resolves.toBe("couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com:11207");
+        await expect(getCheckedConnectionString(capella, "management")).resolves.toBe("couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com:18091");
+        // cbsh has no way to stop its lookup for a single host
+        await expect(getCheckedConnectionString(capella, "shell")).resolves.toBe("couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com");
+    });
+
+    it("keeps the user's options, replacing any enable_dns_srv", async () => {
+        answer(capellaNodes);
+        await expect(getCheckedConnectionString(`${capella}?network=external&enable_dns_srv=true`, "sdk")).resolves.toBe(
+            "couchbases://svc-dqis-node-001.abcd1234.cloud.couchbase.com:11207,svc-dqis-node-002.abcd1234.cloud.couchbase.com:11207?network=external&enable_dns_srv=false");
+    });
+
+    it("stops the lookup for a host without SRV records too, where a spoofed answer could add some", async () => {
+        answer("ENOTFOUND");
+        await expect(getCheckedConnectionString("couchbases://cluster.example.com", "sdk")).resolves.toBe("couchbases://cluster.example.com?enable_dns_srv=false");
+        await expect(getCheckedConnectionString("couchbases://cluster.example.com", "go")).resolves.toBe("couchbases://cluster.example.com:11207");
+        await expect(getCheckedConnectionString("couchbases://cluster.example.com", "management")).resolves.toBe("couchbases://cluster.example.com:18091");
+        // Already no lookup: several hosts, or a port for tools-common
+        await expect(getCheckedConnectionString("couchbases://n1.example.com,n2.example.com", "management")).resolves.toBe("couchbases://n1.example.com,n2.example.com");
+        await expect(getCheckedConnectionString("couchbases://cluster.example.com", "shell")).resolves.toBe("couchbases://cluster.example.com");
+    });
+
+    it("keeps hosts as written for the SDK, only turning SRV off", async () => {
+        answer("ENOTFOUND");
+        await expect(getCheckedConnectionString("couchbases://user@cluster.example.com:18091=http/travel-sample?network=external&enable_dns_srv=true", "sdk"))
+            .resolves.toBe("couchbases://user@cluster.example.com:18091=http/travel-sample?network=external&enable_dns_srv=false");
+        await expect(getCheckedConnectionString("couchbases://n1.example.com;n2.example.com", "sdk")).resolves.toBe("couchbases://n1.example.com;n2.example.com?enable_dns_srv=false");
+        // Already no lookup for the Go SDK: several hosts, or a port
+        await expect(getCheckedConnectionString("couchbases://n1.example.com,n2.example.com", "go")).resolves.toBe("couchbases://n1.example.com,n2.example.com");
+        await expect(getCheckedConnectionString("couchbases://cluster.example.com:11207?network=external", "go")).resolves.toBe("couchbases://cluster.example.com:11207?network=external");
+    });
+
+    it("refuses a spoofed answer", async () => {
+        answer(["attacker.example.net."]);
+        await expect(getCheckedConnectionString(capella, "go")).rejects.toBeInstanceOf(UntrustedSrvRecordError);
+    });
+
+    it("after a DNS timeout, gives the host as written with each client's own SRV lookup stopped", async () => {
+        answer("ETIMEOUT");
+        await expect(getCheckedConnectionString(capella, "sdk")).resolves.toBe("couchbases://cb.abcd1234.cloud.couchbase.com?enable_dns_srv=false");
+        await expect(getCheckedConnectionString(capella, "go")).resolves.toBe("couchbases://cb.abcd1234.cloud.couchbase.com:11207");
+        await expect(getCheckedConnectionString(capella, "management")).resolves.toBe("couchbases://cb.abcd1234.cloud.couchbase.com:18091");
+    });
+
+    it("leaves a connection without TLS as it is", async () => {
+        await expect(getCheckedConnectionString("couchbase://cluster.example.com", "sdk")).resolves.toBe("couchbase://cluster.example.com");
+        expect(resolveSrv).not.toHaveBeenCalled();
     });
 });
 

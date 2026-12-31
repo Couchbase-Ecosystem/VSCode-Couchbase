@@ -292,8 +292,9 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
                 keyPath: message.keyPath,
                 caPath: message.caPath || undefined,
               };
-              await checkClusterCertificate(testConnection);
-              const cluster = await connect(testConnection.url, getConnectOptions(testConnection));
+              // The checked servers, so the SDK doesn't look up DNS SRV records again
+              const connectionString = await checkClusterCertificate(testConnection);
+              const cluster = await connect(connectionString, getConnectOptions(testConnection));
               await cluster.close().catch(() => undefined);
               result = [result, 'Connection was successfull!'].filter(Boolean).join('\n');
             } catch (err) {
@@ -322,8 +323,8 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
             isSecure: secure,
             caPath: passwordCaPath,
           };
-          await checkClusterCertificate(testConnection);
-          const cluster = await connect(testConnection.url, getConnectOptions(testConnection, password));
+          const connectionString = await checkClusterCertificate(testConnection);
+          const cluster = await connect(connectionString, getConnectOptions(testConnection, password));
           await cluster.close().catch(() => undefined);
           currentPanel.webview.postMessage({
             command: 'testConnectionResult',
@@ -339,9 +340,10 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         return;
       }
         // SDK Doctor gets the password too: run the same check first, so a spoofed DNS answer or an untrusted
-        // certificate is refused before anything is sent
+        // certificate is refused before anything is sent, and give it the checked servers
+        let doctorUrl: string;
         try {
-          await checkClusterCertificate({ url: testUrl, username, connectionIdentifier: '', isSecure: secure, caPath: passwordCaPath });
+          doctorUrl = await checkClusterCertificate({ url: testUrl, username, connectionIdentifier: '', isSecure: secure, caPath: passwordCaPath });
         } catch (err) {
           currentPanel.webview.postMessage({ command: 'testConnectionResult', result: '[ERRO]: Connection Failed ' + err });
           return;
@@ -349,7 +351,7 @@ export async function addConnection(clusterConnectionTreeProvider: ClusterConnec
         const results: string[] = [];
 
         await SdkDoctorRunner.run(
-            testUrl,
+            doctorUrl,
             secure,
             bucketName,
             username,
@@ -497,7 +499,9 @@ export async function useConnection(connection: IConnection, { offerCaChoice = t
       try {
         // Before any password, token or client certificate is sent, and instead of an SDK connect() that never settles
         progress.report({ message: "Checking the cluster's certificate..." });
-        await checkClusterCertificate(connection);
+        // The checked servers: the SDK connects to them instead of looking up DNS SRV records again.
+        // connection.url stays as the user wrote it: it identifies the saved connection
+        const connectionString = await checkClusterCertificate(connection);
         progress.report({ message: "Trying to connect..." });
         if (isJwtAuth(connection)) {
           progress.report({ message: "Requesting an OAuth access token..." });
@@ -506,14 +510,14 @@ export async function useConnection(connection: IConnection, { offerCaChoice = t
           const token = await fetchToken();
           session = new JwtSession(id, fetchToken, token);
           progress.report({ message: "OAuth token received. Connecting to Couchbase..." });
-          connection.cluster = await connectJwt(connection, token.token);
+          connection.cluster = await connectJwt(connection, connectionString, token.token);
           setActiveConnection(connection);
           setActiveJwtSession(session);
           const cluster = connection.cluster;
           // Renew the token on the live connection; the REST calls read the session's current token
           session.start((next) => cluster.updateCredentials(new JwtAuthenticator(next)));
         } else {
-          connection.cluster = await connect(connection.url, getConnectOptions(connection, password));
+          connection.cluster = await connect(connectionString, getConnectOptions(connection, password));
           setActiveConnection(connection);
         }
         // Set Services
@@ -592,8 +596,8 @@ export const JWT_CONNECT_TIMEOUT_MS = 20000;
  * isn't trusted (no or wrong CA file) or doesn't cover the host name, the SDK's connect() never settles and the
  * extension would wait forever. A connection that still completes after the limit is closed.
  */
-async function connectJwt(connection: IConnection, token: string, timeoutMs = JWT_CONNECT_TIMEOUT_MS): Promise<Cluster> {
-  const attempt = connect(connection.url, getConnectOptions(connection, token));
+async function connectJwt(connection: IConnection, connectionString: string, token: string, timeoutMs = JWT_CONNECT_TIMEOUT_MS): Promise<Cluster> {
+  const attempt = connect(connectionString, getConnectOptions(connection, token));
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(
@@ -668,8 +672,8 @@ async function testJwtConnection(message: any): Promise<string> {
   let cluster: Cluster | undefined;
   let connected = false;
   try {
-    await checkClusterCertificate(connection);
-    cluster = await connectJwt(connection, token);
+    const connectionString = await checkClusterCertificate(connection);
+    cluster = await connectJwt(connection, connectionString, token);
     connected = true;
     lines.push('Connection was successfull!');
   } catch (err) {

@@ -50,7 +50,7 @@ export class SdkDoctorRunner {
             cleanup = tlsArgs.cleanup;
             const args = [
                 'diagnose',
-                `${clusterUrl}/${bucket}`,
+                SdkDoctorRunner.withBucket(clusterUrl, bucket),
                 '-u', username,
                 '-p', password,
                 ...tlsArgs.args,
@@ -89,6 +89,12 @@ export class SdkDoctorRunner {
         } finally {
             cleanup();
         }
+    }
+
+    /** The bucket goes after the hosts and before any options: couchbases://h1:11207/bucket?enable_dns_srv=false */
+    static withBucket(clusterUrl: string, bucket: string): string {
+        const optionsStart = clusterUrl.indexOf('?');
+        return optionsStart < 0 ? `${clusterUrl}/${bucket}` : `${clusterUrl.slice(0, optionsStart)}/${bucket}${clusterUrl.slice(optionsStart)}`;
     }
 
     private static adjustClusterProtocol(host: string, ssl: boolean): string {

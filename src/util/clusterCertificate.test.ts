@@ -7,21 +7,27 @@ import * as tls from "tls";
 import { AddressInfo } from "net";
 import axios from "axios";
 import { IConnection } from "../types/IConnection";
-import { checkClusterCertificate, getCertificateProblem, getFirstEndpoint } from "./clusterCertificate";
+import { checkClusterCertificate, getCertificateProblem } from "./clusterCertificate";
 import { UntrustedSrvRecordError } from "./apis/NSLookup";
 import { UntrustedCertificateError, getCertificateErrorCode, getRestAuth } from "./connectionAuth";
 
 jest.mock("couchbase", () => ({ CertificateAuthenticator: class {}, JwtAuthenticator: class {} }));
+// A DNS server that never answers the SRV lookup for localhost
+jest.mock("dns", () => {
+    const actual = jest.requireActual("dns");
+    return { ...actual, resolveSrv: (name: string, callback: (...args: unknown[]) => void) => name === "_couchbases._tcp.localhost" ? undefined : actual.resolveSrv(name, callback) };
+});
 // NSLookup reads the cluster overview from VS Code's memory; the check only needs the host
 jest.mock("./apis/NSLookup", () => {
     const actual = jest.requireActual("./apis/NSLookup");
     return {
         ...actual,
-        // A host named slow-dns never resolves, like a DNS server that doesn't answer;
-        // spoofed-dns gets an SRV answer outside its domain
-        getServerEndpoints: (url: string) => url.includes("slow-dns") ? new Promise(() => undefined)
-            : url.includes("spoofed-dns") ? Promise.reject(new actual.UntrustedSrvRecordError("spoofed-dns.example.com", ["attacker.example.net"], "example.com"))
-            : Promise.resolve([url.replace(/^couchbases?:\/\//, "")]),
+        // spoofed-dns gets an SRV answer outside its domain; srv-port-<n>.example.com gets one server, 127.0.0.1 on
+        // port n. IP addresses aren't looked up.
+        resolveCheckedCluster: (url: string, timeoutMs?: number) =>
+            url.includes("spoofed-dns") ? Promise.reject(new actual.UntrustedSrvRecordError("spoofed-dns.example.com", ["attacker.example.net"], "example.com"))
+            : /srv-port-(\d+)/.test(url) ? Promise.resolve({ url, fromSrv: true, servers: [{ name: "127.0.0.1", port: Number(/srv-port-(\d+)/.exec(url)![1]) }] })
+            : actual.resolveCheckedCluster(url, timeoutMs),
     };
 });
 
@@ -64,25 +70,23 @@ const passwordConnection = (caPath?: string, isSecure = true): IConnection => ({
     caPath,
 });
 
-describe("getFirstEndpoint", () => {
-    it("takes the first host and its port", () => {
-        expect(getFirstEndpoint("couchbases://h1:12345,h2")).toEqual({ host: "h1", port: 12345 });
-        expect(getFirstEndpoint("h1;h2?network=external")).toEqual({ host: "h1", port: 11207 });
-        expect(getFirstEndpoint("cb.abc.cloud.couchbase.com")).toEqual({ host: "cb.abc.cloud.couchbase.com", port: 11207 });
-        expect(getFirstEndpoint("10.0.0.1/travel-sample")).toEqual({ host: "10.0.0.1", port: 11207 });
-    });
-
-    it("handles IPv6 addresses", () => {
-        expect(getFirstEndpoint("[::1]:11207")).toEqual({ host: "::1", port: 11207 });
-        expect(getFirstEndpoint("couchbases://[::1]:18091,[::2]")).toEqual({ host: "::1", port: 18091 });
-        expect(getFirstEndpoint("[fe80::1]")).toEqual({ host: "fe80::1", port: 11207 });
-        expect(getFirstEndpoint("::1")).toEqual({ host: "::1", port: 11207 });
-    });
-});
-
 describe("checkClusterCertificate", () => {
     it("accepts the cluster when the connection's CA signed its certificate", async () => {
-        await expect(checkClusterCertificate(passwordConnection(rightCa))).resolves.toBeUndefined();
+        // and gives the SDK the checked servers, with its own SRV lookup turned off
+        await expect(checkClusterCertificate(passwordConnection(rightCa))).resolves.toBe(`couchbases://127.0.0.1:${port}?enable_dns_srv=false`);
+    });
+
+    it("keeps the connection string as written (user info, bootstrap mode, bucket) and checks its first host", async () => {
+        const url = `couchbases://Administrator@127.0.0.1:${port}=mcd/travel-sample?network=default`;
+        await expect(checkClusterCertificate({ ...passwordConnection(rightCa), url })).resolves.toBe(
+            `couchbases://Administrator@127.0.0.1:${port}=mcd/travel-sample?network=default&enable_dns_srv=false`);
+        // The wrong CA is refused: the check reached 127.0.0.1 on that port
+        await expect(checkClusterCertificate({ ...passwordConnection(wrongCa), url })).rejects.toBeInstanceOf(UntrustedCertificateError);
+    });
+
+    it("checks a couchbases:// connection saved before isSecure existed", async () => {
+        const legacy = { ...passwordConnection(), isSecure: undefined } as unknown as IConnection;
+        await expect(checkClusterCertificate(legacy)).rejects.toBeInstanceOf(UntrustedCertificateError);
     });
 
     it("refuses a cluster with a private-CA or self-signed certificate when the connection has no CA, and says to add it", async () => {
@@ -104,7 +108,7 @@ describe("checkClusterCertificate", () => {
             certificatePath: fixture("client.pem"),
             keyPath: fixture("client.key"),
         };
-        await expect(checkClusterCertificate(connection)).resolves.toBeUndefined();
+        await expect(checkClusterCertificate(connection)).resolves.toMatch(/\?enable_dns_srv=false$/);
         await expect(checkClusterCertificate({ ...connection, caPath: wrongCa })).rejects.toBeInstanceOf(UntrustedCertificateError);
     });
 
@@ -115,7 +119,7 @@ describe("checkClusterCertificate", () => {
             certificatePath: fixture("client.pem"),
             keyPath: fixture("server.key"),
         };
-        await expect(checkClusterCertificate(connection)).resolves.toBeUndefined();
+        await expect(checkClusterCertificate(connection)).resolves.toMatch(/\?enable_dns_srv=false$/);
     });
 
     it("does not check connections without TLS", async () => {
@@ -124,7 +128,7 @@ describe("checkClusterCertificate", () => {
         const plainPort = await listen(plain);
         try {
             const connection = { ...passwordConnection(undefined, false), url: `couchbase://127.0.0.1:${plainPort}` };
-            await expect(checkClusterCertificate(connection)).resolves.toBeUndefined();
+            await expect(checkClusterCertificate(connection)).resolves.toBe(connection.url);
             expect(connections).toBe(0);
         } finally {
             await close(plain);
@@ -135,7 +139,7 @@ describe("checkClusterCertificate", () => {
         const unused = net.createServer();
         const unusedPort = await listen(unused);
         await close(unused);
-        await expect(checkClusterCertificate({ ...passwordConnection(), url: `couchbases://127.0.0.1:${unusedPort}` })).resolves.toBeUndefined();
+        await expect(checkClusterCertificate({ ...passwordConnection(), url: `couchbases://127.0.0.1:${unusedPort}` })).resolves.toMatch(/\?enable_dns_srv=false$/);
     });
 
     it("gives up after the timeout when the cluster never answers", async () => {
@@ -144,7 +148,7 @@ describe("checkClusterCertificate", () => {
         const silentPort = await listen(silent);
         try {
             const started = Date.now();
-            await expect(checkClusterCertificate({ ...passwordConnection(), url: `couchbases://127.0.0.1:${silentPort}` }, 200)).resolves.toBeUndefined();
+            await expect(checkClusterCertificate({ ...passwordConnection(), url: `couchbases://127.0.0.1:${silentPort}` }, 200)).resolves.toMatch(/\?enable_dns_srv=false$/);
             expect(Date.now() - started).toBeLessThan(3000);
         } finally {
             sockets.forEach((socket) => socket.destroy());
@@ -157,10 +161,28 @@ describe("checkClusterCertificate", () => {
         expect(await getCertificateProblem({ ...passwordConnection(), url: "couchbases://spoofed-dns.example.com" })).toMatch(/DNS returned servers outside example\.com/);
     });
 
-    it("counts the DNS lookup in the timeout", async () => {
-        const started = Date.now();
-        await expect(checkClusterCertificate({ ...passwordConnection(), url: "couchbases://slow-dns.example" }, 200)).resolves.toBeUndefined();
-        expect(Date.now() - started).toBeLessThan(3000);
+    it("after a DNS timeout, still checks the certificate of the host as written", async () => {
+        // A server on localhost whose certificate is only for 127.0.0.1: refused for the name localhost, which shows
+        // the check reached the host as written
+        const localServer = tls.createServer({ cert: fs.readFileSync(fixture("server.pem")), key: fs.readFileSync(fixture("server.key")) }, (socket) => socket.end());
+        localServer.on("tlsClientError", () => undefined);
+        const localPort = await new Promise<number>((resolve) => localServer.listen(0, "localhost", () => resolve((localServer.address() as AddressInfo).port)));
+        try {
+            const started = Date.now();
+            const check = checkClusterCertificate({ ...passwordConnection(rightCa), url: `couchbases://localhost:${localPort}` }, 2000);
+            await expect(check).rejects.toBeInstanceOf(UntrustedCertificateError);
+            await expect(check).rejects.toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+            expect(Date.now() - started).toBeLessThan(3000);
+        } finally {
+            await close(localServer);
+        }
+    });
+
+    it("checks the server and port from the DNS SRV answer, the ones the SDK will connect to", async () => {
+        const url = `couchbases://srv-port-${port}.example.com`;
+        await expect(checkClusterCertificate({ ...passwordConnection(rightCa), url })).resolves.toBe(`couchbases://127.0.0.1:${port}?enable_dns_srv=false`);
+        // The wrong CA is refused: the check reached the test server on the SRV port
+        await expect(checkClusterCertificate({ ...passwordConnection(wrongCa), url })).rejects.toBeInstanceOf(UntrustedCertificateError);
     });
 
     it("gives up at the timeout even when the cluster keeps sending a byte now and then", async () => {
@@ -176,7 +198,7 @@ describe("checkClusterCertificate", () => {
         const tricklePort = await listen(trickle);
         try {
             const started = Date.now();
-            await expect(checkClusterCertificate({ ...passwordConnection(), url: `couchbases://127.0.0.1:${tricklePort}` }, 300)).resolves.toBeUndefined();
+            await expect(checkClusterCertificate({ ...passwordConnection(), url: `couchbases://127.0.0.1:${tricklePort}` }, 300)).resolves.toMatch(/\?enable_dns_srv=false$/);
             expect(Date.now() - started).toBeLessThan(3000);
         } finally {
             timers.forEach((timer) => clearInterval(timer));

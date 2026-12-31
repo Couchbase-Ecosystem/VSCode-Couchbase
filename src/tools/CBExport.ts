@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { SecretService } from "../util/secretService";
 import { getCertificateProblem } from "../util/clusterCertificate";
+import { getCheckedConnectionString } from "../util/apis/NSLookup";
 import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export class CBExport {
@@ -42,6 +43,15 @@ export class CBExport {
         const certificateProblem = await getCertificateProblem(connection);
         if (certificateProblem) {
             vscode.window.showErrorMessage(`Data Export: ${certificateProblem}`);
+            return;
+        }
+
+        // The checked servers, so cbexport doesn't look up DNS SRV records again
+        let clusterUrl: string;
+        try {
+            clusterUrl = await getCheckedConnectionString(connection.url, "management");
+        } catch (err) {
+            vscode.window.showErrorMessage(`Data Export: ${err instanceof Error ? err.message : err}`);
             return;
         }
 
@@ -87,7 +97,7 @@ export class CBExport {
             cmd.push(CBTools.getTool(Type.CB_EXPORT).path);
             cmd.push("json");
             cmd.push("-c");
-            cmd.push(connection.url);
+            cmd.push(clusterUrl);
             if (useCertificate) {
                 cmd.push(...getCliCertificateArgs(connection, { certificate: "--client-cert", key: "--client-key" }));
             } else {

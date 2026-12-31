@@ -1,7 +1,7 @@
 import * as net from "net";
 import * as tls from "tls";
 import { IConnection } from "../types/IConnection";
-import { UntrustedSrvRecordError, getServerEndpoints } from "./apis/NSLookup";
+import { SRV_LOOKUP_TIMEOUT_MS, UntrustedSrvRecordError, formatConnectionString, resolveCheckedCluster } from "./apis/NSLookup";
 import { UntrustedCertificateError, getCertificateErrorCode, getTlsOptions, untrustedCertificateMessage } from "./connectionAuth";
 
 export const CERTIFICATE_CHECK_TIMEOUT_MS = 10000;
@@ -9,54 +9,30 @@ export const CERTIFICATE_CHECK_TIMEOUT_MS = 10000;
 const DEFAULT_TLS_PORT = 11207;
 
 /**
- * The first host and port of a connection string such as couchbases://h1:11207,h2?opt=1, or [::1]:11207.
- * Without a port, the Data service's TLS port.
+ * Checks the cluster's servers and TLS certificate before any credentials are sent, and gives the connection string
+ * the SDK should connect with: the checked servers with enable_dns_srv=false, so the SDK doesn't look up DNS SRV
+ * records again (a second answer could be spoofed). Also gives a clear error for an untrusted certificate instead of an
+ * SDK connect() that never settles.
+ * Throws UntrustedSrvRecordError when DNS names servers outside the cluster's domain (a possibly spoofed answer), and
+ * UntrustedCertificateError when the certificate is refused. No DNS answer in time means the host as written. Other failures (connection refused, a server that doesn't answer in time) are left to the SDK to report.
+ * Connections without TLS are not checked, and keep their connection string.
  */
-export const getFirstEndpoint = (server: string): { host: string; port: number } => {
-    const first = server.replace(/^couchbases?:\/\//, "").split(/[,;?/]/)[0].trim();
-    const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(first);
-    if (bracketed) {
-        return { host: bracketed[1], port: bracketed[2] ? Number(bracketed[2]) : DEFAULT_TLS_PORT };
-    }
-    const parts = first.split(":");
-    // More than one colon: a bare IPv6 address without a port
-    if (parts.length === 2 && /^\d+$/.test(parts[1])) {
-        return { host: parts[0], port: Number(parts[1]) };
-    }
-    return { host: first, port: DEFAULT_TLS_PORT };
-};
-
-/**
- * Checks the cluster's TLS certificate the way the REST calls and the SDK will, before any credentials are sent,
- * so an untrusted certificate gives a clear error instead of an SDK connect() that never settles.
- * Throws UntrustedCertificateError when the certificate is refused, and UntrustedSrvRecordError when DNS names
- * servers outside the cluster's domain (a possibly spoofed answer). Other failures (connection refused, timeout,
- * DNS errors) are left to the SDK to report as before. Connections without TLS are not checked.
- */
-export async function checkClusterCertificate(connection: IConnection, timeoutMs = CERTIFICATE_CHECK_TIMEOUT_MS): Promise<void> {
-    if (!connection.isSecure) {
-        return;
+export async function checkClusterCertificate(connection: IConnection, timeoutMs = CERTIFICATE_CHECK_TIMEOUT_MS): Promise<string> {
+    // A couchbases:// URL is TLS too: connections saved before isSecure existed don't have it
+    if (!connection.isSecure && !/^couchbases:\/\//i.test(connection.url.trim())) {
+        return connection.url;
     }
     // One deadline for the DNS lookup and the handshake together
     const deadline = Date.now() + timeoutMs;
-    // Resolves DNS SRV records like the REST calls and the SDK do (with the SRV port the SDK connects to),
-    // and refuses an answer outside the cluster's domain
-    let lookupTimer: NodeJS.Timeout | undefined;
-    let servers: string[] | undefined;
-    try {
-        servers = await Promise.race([
-            getServerEndpoints(connection.url),
-            new Promise<undefined>((resolve) => { lookupTimer = setTimeout(() => resolve(undefined), timeoutMs); }),
-        ]);
-    } finally {
-        clearTimeout(lookupTimer);
-    }
+    const cluster = await resolveCheckedCluster(connection.url, Math.min(SRV_LOOKUP_TIMEOUT_MS, timeoutMs / 2));
+    const connectionString = formatConnectionString(cluster, "sdk");
     const remainingMs = deadline - Date.now();
-    if (!servers || remainingMs <= 0) {
-        // The lookup took too long: the SDK reports that
-        return;
+    if (remainingMs <= 0 || cluster.servers.length === 0) {
+        return connectionString;
     }
-    const { host, port } = getFirstEndpoint(servers[0]);
+    // The first server, on the port the SDK will use
+    const host = cluster.servers[0].name.replace(/^\[(.*)\]$/, "$1");
+    const port = cluster.servers[0].port ?? DEFAULT_TLS_PORT;
     const options = getTlsOptions(connection);
     await new Promise<void>((resolve, reject) => {
         let settled = false;
@@ -93,6 +69,7 @@ export async function checkClusterCertificate(connection: IConnection, timeoutMs
             finish(code ? new UntrustedCertificateError(code, untrustedCertificateMessage(connection, code, host)) : undefined);
         });
     });
+    return connectionString;
 }
 
 /**

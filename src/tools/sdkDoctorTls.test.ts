@@ -1,6 +1,6 @@
 // SDK Doctor skips verifying the cluster's certificate unless it gets --tls-ca, so it always gets one over TLS
 import * as fs from "fs";
-import { getSdkDoctorTlsArgs } from "./SDKDocterRunner";
+import { SdkDoctorRunner, getSdkDoctorTlsArgs } from "./SDKDocterRunner";
 import { CAPELLA_ROOT_CA } from "../util/connectionAuth";
 
 jest.mock("../util/DependencyDownloaderUtils/CBTool", () => ({ CBTools: { getTool: jest.fn() }, ToolStatus: {}, Type: {} }));
@@ -23,5 +23,13 @@ describe("getSdkDoctorTlsArgs", () => {
 
     it("adds nothing without TLS", () => {
         expect(getSdkDoctorTlsArgs(false, "/certs/cluster-ca.pem").args).toEqual([]);
+    });
+});
+
+describe("SdkDoctorRunner.withBucket", () => {
+    it("puts the bucket after the hosts and before the options", () => {
+        expect(SdkDoctorRunner.withBucket("couchbases://localhost", "travel-sample")).toBe("couchbases://localhost/travel-sample");
+        expect(SdkDoctorRunner.withBucket("couchbases://n1.example.com:11207,n2.example.com:11207?enable_dns_srv=false", "travel-sample"))
+            .toBe("couchbases://n1.example.com:11207,n2.example.com:11207/travel-sample?enable_dns_srv=false");
     });
 });

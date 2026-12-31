@@ -460,6 +460,17 @@ describe("validateCaFile", () => {
         expect(validateCaFile(fixture("missing-ca.pem"))).toContain("CA certificate file not found");
         expect(validateCaFile(keyPath)).toContain("Could not read the CA certificate");
     });
+
+    it("refuses a DER certificate, which Node.js reads but the SDK and the tools don't", () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "der-ca-"));
+        try {
+            const derPath = path.join(dir, "ca.der");
+            fs.writeFileSync(derPath, new X509Certificate(fs.readFileSync(fixture(path.join("tls", "test-ca.pem")))).raw);
+            expect(validateCaFile(derPath)).toMatch(/must be a PEM file.*openssl x509 -inform der/);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe("passwordOnlyReason", () => {

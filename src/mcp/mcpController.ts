@@ -18,6 +18,7 @@ import * as vscode from 'vscode';
 import { logger } from '../logger/logger';
 import { IConnection } from '../types/IConnection';
 import { MCPConnectionManager } from './mcpConnectionManager';
+import { getCheckedConnectionString } from '../util/apis/NSLookup';
 import {
   buildMCPEnvironment,
   getMCPConfigFromVSCodeSettings,
@@ -92,8 +93,20 @@ export class MCPController {
             const config = this.getServerConfig();
             return config ? [config] : [];
           },
-          resolveMcpServerDefinition: (server: vscode.McpServerDefinition) => {
-            return server;
+          resolveMcpServerDefinition: async (server: vscode.McpServerDefinition) => {
+            // Just before VS Code starts the server, which can be long after it was set up: check the cluster's
+            // servers again, so the server gets the current ones
+            const activeConnection = this.getActiveConnection();
+            if (!this.serverInfo || !activeConnection) {
+              return server;
+            }
+            try {
+              this.serverInfo.connectionString = await getCheckedConnectionString(activeConnection.url, 'sdk');
+            } catch (err) {
+              vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
+              return undefined;
+            }
+            return this.getServerConfig() ?? server;
           },
         })
       );
@@ -230,9 +243,17 @@ export class MCPController {
 
       logger.info('Starting Couchbase MCP server');
 
+      // The checked servers with enable_dns_srv=false, so the server's SDK doesn't look up DNS SRV records again
+      let connectionString: string;
+      try {
+        connectionString = await getCheckedConnectionString(activeConnection.url, 'sdk');
+      } catch (err) {
+        vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
+        return;
+      }
       const password = await this.getConnectionPassword(activeConnection);
       this.serverInfo = {
-        connectionString: activeConnection.url,
+        connectionString,
         username: activeConnection.username,
         password,
         certificate: this.getConnectionCertificate(activeConnection),
@@ -303,7 +324,8 @@ export class MCPController {
       });
 
       const envVars = buildMCPEnvironment({
-        connectionString: this.serverInfo!.connectionString,
+        // The connection string as written, not today's checked servers, which can change before the config is used
+        connectionString: this.getActiveConnection()?.url ?? this.serverInfo!.connectionString,
         username: this.serverInfo!.username,
         password: '<your-password>',
         certificate: this.serverInfo!.certificate,
@@ -480,9 +502,18 @@ export class MCPController {
         const connectionParams = MCPConnectionManager.fromConnection(activeConnection);
         await this.mcpConnectionManager.updateConnection(connectionParams);
 
+        // Refused (spoofed DNS answer, DNS timeout): stop the server rather than keep the previous connection's
+        let connectionString: string;
+        try {
+          connectionString = await getCheckedConnectionString(activeConnection.url, 'sdk');
+        } catch (err) {
+          vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
+          await this.stopServer();
+          return;
+        }
         const password = await this.getConnectionPassword(activeConnection);
         this.serverInfo = {
-          connectionString: activeConnection.url,
+          connectionString,
           username: activeConnection.username,
           password,
           certificate: this.getConnectionCertificate(activeConnection),

@@ -4,6 +4,7 @@ import { Constants } from "../util/constants";
 import * as vscode from "vscode";
 import { SecretService } from "../util/secretService";
 import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
+import { getCheckedConnectionString } from "../util/apis/NSLookup";
 
 export class DynamoDBToCb {
     static async export(
@@ -28,6 +29,14 @@ export class DynamoDBToCb {
             return;
         }
 
+        // The checked servers, so cbmigrate doesn't look up DNS SRV records again
+        let clusterUrl: string;
+        try {
+            clusterUrl = await getCheckedConnectionString(connection.url, "go");
+        } catch (err) {
+            vscode.window.showErrorMessage(`DynamoDB migration: ${err instanceof Error ? err.message : err}`);
+            return;
+        }
         const useCertificate = isCertificateAuth(connection);
         let password: string | undefined;
         if (!useCertificate) {
@@ -65,7 +74,7 @@ export class DynamoDBToCb {
                 cmd.push(table)
 
                 cmd.push("--cb-cluster")
-                cmd.push(connection.url)
+                cmd.push(clusterUrl)
                 if (useCertificate) {
                     cmd.push(...getCliCertificateArgs(connection, { certificate: "--cb-client-cert", key: "--cb-client-key" }));
                 } else {

@@ -50,7 +50,9 @@ jest.mock("./secretService", () => ({
     SecretService: { getInstance: () => ({ get: async () => mockSecret, store: jest.fn(), delete: jest.fn() }) },
 }));
 // The TLS check itself runs against real TLS servers in clusterCertificate.test.ts
-const mockCheckCertificate = jest.fn(async (_connection: unknown) => undefined as void);
+// The check gives the connection string the SDK connects with: the checked servers, without its own SRV lookup
+const checked = (url: string) => `${url}:11207?enable_dns_srv=false`;
+const mockCheckCertificate = jest.fn(async (connection: any) => checked(connection.url) as string);
 jest.mock("./clusterCertificate", () => ({ checkClusterCertificate: (connection: unknown) => mockCheckCertificate(connection) }));
 jest.mock("./events/connectionEvents", () => ({ __esModule: true, default: { emitConnectionChanged: jest.fn() } }));
 jest.mock("../tools/SDKDocterRunner", () => ({ SdkDoctorRunner: { run: jest.fn() } }));
@@ -159,7 +161,7 @@ describe("password connections and the cluster's TLS certificate", () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
-        mockCheckCertificate.mockResolvedValue(undefined);
+        mockCheckCertificate.mockImplementation(async (connection: any) => checked(connection.url));
         mockGetOverview.mockResolvedValue({});
         mockSecret = "s3cret";
         mockPanel.disposed = 0;
@@ -178,14 +180,14 @@ describe("password connections and the cluster's TLS certificate", () => {
         expect(savedConnections()[passwordId]).toEqual(expect.objectContaining({ caPath, isSecure: true }));
         expect(savedConnections()[passwordId].authType).toBeUndefined();
         expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ caPath }));
-        expect(mockedConnect).toHaveBeenCalledWith("couchbases://127.0.0.1", expect.objectContaining({
+        expect(mockedConnect).toHaveBeenCalledWith(checked("couchbases://127.0.0.1"), expect.objectContaining({
             username: "Administrator", password: "s3cret", security: { trustStorePath: caPath },
         }));
     });
 
     it("checks the certificate before the SDK sends the password", async () => {
         const order: string[] = [];
-        mockCheckCertificate.mockImplementation(async () => { order.push("check"); });
+        mockCheckCertificate.mockImplementation(async (connection: any) => { order.push("check"); return checked(connection.url); });
         mockedConnect.mockImplementation(async () => { order.push("connect"); return {}; });
 
         await mockPanel.onMessage!(passwordSubmit);
@@ -300,7 +302,7 @@ describe("password connections and the cluster's TLS certificate", () => {
         await mockPanel.onMessage!({ command: "testConnection", connectionUrl: "127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "", isSecure: true, authType: "password", caPath });
 
         expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ caPath, isSecure: true }));
-        expect(mockedConnect).toHaveBeenCalledWith("couchbases://127.0.0.1", expect.objectContaining({ security: { trustStorePath: caPath } }));
+        expect(mockedConnect).toHaveBeenCalledWith(checked("couchbases://127.0.0.1"), expect.objectContaining({ security: { trustStorePath: caPath } }));
         expect(panel.webview.postMessage).toHaveBeenCalledWith({ command: "testConnectionResult", result: "Connection was successfull!" });
 
         mockCheckCertificate.mockRejectedValueOnce(untrusted());
@@ -314,7 +316,7 @@ describe("password connections and the cluster's TLS certificate", () => {
         await mockPanel.onMessage!({ command: "testConnection", connectionUrl: " couchbases://127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "", isSecure: false, authType: "password", caPath });
 
         expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ isSecure: true, caPath }));
-        expect(mockedConnect).toHaveBeenCalledWith("couchbases://127.0.0.1", expect.objectContaining({ security: { trustStorePath: caPath } }));
+        expect(mockedConnect).toHaveBeenCalledWith(checked("couchbases://127.0.0.1"), expect.objectContaining({ security: { trustStorePath: caPath } }));
     });
 
     it("Test Connection with a bucket gives SDK Doctor a couchbases:// URL when TLS was asked for", async () => {
@@ -324,7 +326,7 @@ describe("password connections and the cluster's TLS certificate", () => {
         await mockPanel.onMessage!({ command: "testConnection", connectionUrl: "couchbase://127.0.0.1", username: "Administrator", password: "s3cret", bucketName: "travel-sample", isSecure: true, authType: "password", caPath });
 
         expect(mockCheckCertificate).toHaveBeenCalledWith(expect.objectContaining({ url: "couchbases://127.0.0.1", isSecure: true, caPath }));
-        expect(run).toHaveBeenCalledWith("couchbases://127.0.0.1", true, "travel-sample", "Administrator", "s3cret", expect.any(Function), caPath);
+        expect(run).toHaveBeenCalledWith(checked("couchbases://127.0.0.1"), true, "travel-sample", "Administrator", "s3cret", expect.any(Function), caPath);
     });
 
     it("Test Connection with a bucket refuses a spoofed DNS answer or an untrusted certificate before SDK Doctor gets the password", async () => {

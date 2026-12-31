@@ -1,5 +1,6 @@
 import { CBTools, Type } from "../util/DependencyDownloaderUtils/CBTool";
 import { passwordOnlyReason } from "../util/connectionAuth";
+import { getCheckedConnectionString } from "../util/apis/NSLookup";
 import { getActiveConnection, getConnectionId } from "../util/connections";
 import { Constants } from "../util/constants";
 import * as vscode from "vscode";
@@ -174,6 +175,14 @@ export class HuggingFaceToCouchbase {
             vscode.window.showInformationMessage(unavailable);
             return;
         }
+        // The checked servers, so cbmigrate doesn't look up DNS SRV records again
+        let clusterUrl: string;
+        try {
+            clusterUrl = await getCheckedConnectionString(connection.url, "go");
+        } catch (err) {
+            vscode.window.showErrorMessage(`Hugging Face migration: ${err instanceof Error ? err.message : err}`);
+            return;
+        }
 
         const secretService = SecretService.getInstance();
         const password = await secretService.get(
@@ -210,7 +219,7 @@ export class HuggingFaceToCouchbase {
                 cmd.push("--trust-remote-code");
             }
             cmd.push("--cb-url");
-            cmd.push(connection.url);
+            cmd.push(clusterUrl);
             cmd.push("--cb-username");
             cmd.push(connection.username);
             cmd.push("--cb-password");

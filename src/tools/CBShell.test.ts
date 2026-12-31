@@ -8,6 +8,7 @@ jest.mock("vscode", () => ({
         createOutputChannel: () => ({ appendLine: jest.fn(), show: jest.fn() }),
         createTerminal: jest.fn(() => ({ sendText: (text: string) => mockSentText.push(text), dispose: jest.fn() })),
         showInformationMessage: jest.fn(),
+        showErrorMessage: jest.fn(),
     },
 }));
 jest.mock("../util/events/connectionEvents", () => ({
@@ -20,6 +21,11 @@ jest.mock("../util/events/connectionEvents", () => ({
 jest.mock("../util/connections", () => ({ getConnectionId: () => "id" }));
 jest.mock("../util/secretService", () => ({ SecretService: { getInstance: () => ({ get: async () => "s3cret" }) } }));
 jest.mock("../util/DependencyDownloaderUtils/CBTool", () => ({ CBTools: { getTool: () => ({ path: "/tools/cbsh" }) }, Type: {} }));
+// The checked servers in cbsh's form; the forms are tested in NSLookup.test.ts
+const mockCheckedConnectionString = jest.fn(async (url: string, client: string) => `${url}/checked-for-${client}`);
+jest.mock("../util/apis/NSLookup", () => ({
+    getCheckedConnectionString: (url: string, client: string) => mockCheckedConnectionString(url, client),
+}));
 
 const certificateConnection = { url: "couchbases://localhost", username: "vscode-cert-user", connectionIdentifier: "c", isSecure: true, authType: "certificate" } as IConnection;
 const jwtConnection = { url: "couchbases://localhost", username: "my-client", connectionIdentifier: "j", isSecure: true, authType: "jwt" } as IConnection;
@@ -50,6 +56,21 @@ describe("Couchbase Shell", () => {
 
         expect(mockSentText[0]).not.toContain("--disable-tls");
         expect(mockSentText[0]).not.toContain("--tls-cert-path");
+    });
+
+    it("connects to the checked servers, in the form cbsh reads", async () => {
+        await mockListeners.changed!({ ...passwordConnection, url: "couchbases://localhost", isSecure: true });
+
+        expect(mockSentText[0]).toContain("--connstr couchbases://localhost/checked-for-shell ");
+    });
+
+    it("opens no terminal and sends no password when the DNS answer is refused", async () => {
+        mockCheckedConnectionString.mockRejectedValueOnce(new Error("DNS returned servers outside example.com"));
+        await mockListeners.changed!({ ...passwordConnection, url: "couchbases://localhost", isSecure: true });
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith("Couchbase Shell: DNS returned servers outside example.com");
+        expect(vscode.window.createTerminal).not.toHaveBeenCalled();
+        expect(mockEnvironment.replace).not.toHaveBeenCalledWith("CB_PASSWORD", "s3cret");
     });
 
     it("turns TLS off only for a connection without TLS", async () => {

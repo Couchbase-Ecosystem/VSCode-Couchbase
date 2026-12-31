@@ -5,6 +5,7 @@ import { Constants } from '../util/constants';
 import { getConnectionId } from '../util/connections';
 import { CBTools, Type } from '../util/DependencyDownloaderUtils/CBTool';
 import { getShellTlsArgs, passwordOnlyReason } from "../util/connectionAuth";
+import { getCheckedConnectionString } from "../util/apis/NSLookup";
 
 
 export class CBShell {
@@ -41,6 +42,14 @@ export class CBShell {
             if (!password) {
                 return undefined;
             }
+            // The checked servers, so cbsh doesn't look up DNS SRV records again (it still does for a single server)
+            let connectionString: string;
+            try {
+                connectionString = await getCheckedConnectionString(connection.url, "shell");
+            } catch (err) {
+                vscode.window.showErrorMessage(`Couchbase Shell: ${err instanceof Error ? err.message : err}`);
+                return undefined;
+            }
             this.terminal = vscode.window.createTerminal({ name: 'CBShell' });
             
             if(this.context){
@@ -49,7 +58,7 @@ export class CBShell {
             const cmd: string[] = [];
             cmd.push(CBTools.getTool(Type.SHELL).path);
             cmd.push("--connstr");
-            cmd.push(connection.url);
+            cmd.push(connectionString);
             cmd.push("-u");
             cmd.push(connection.username);
             cmd.push("-p");

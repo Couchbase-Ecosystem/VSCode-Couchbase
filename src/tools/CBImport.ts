@@ -6,6 +6,7 @@ import { IConnection } from "../types/IConnection";
 import { CBTools, Type } from "../util/DependencyDownloaderUtils/CBTool";
 import { SecretService } from "../util/secretService";
 import { getCertificateProblem } from "../util/clusterCertificate";
+import { getCheckedConnectionString } from "../util/apis/NSLookup";
 import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
 
 export interface ICBImportData {
@@ -100,7 +101,8 @@ export class CBImport {
 
         // Cluster details
         cmd.push("-c");
-        cmd.push(connection.url);
+        // The checked servers, so cbimport doesn't look up DNS SRV records again
+        cmd.push(await getCheckedConnectionString(connection.url, "management"));
         if (isCertificateAuth(connection)) {
             cmd.push(...getCliCertificateArgs(connection, { certificate: "--client-cert", key: "--client-key" }));
         } else {

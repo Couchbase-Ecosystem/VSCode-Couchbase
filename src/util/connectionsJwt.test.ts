@@ -58,7 +58,8 @@ jest.mock("./secretService", () => ({
 jest.mock("./events/connectionEvents", () => ({ __esModule: true, default: { emitConnectionChanged: jest.fn() } }));
 jest.mock("../tools/SDKDocterRunner", () => ({ SdkDoctorRunner: { run: jest.fn() } }));
 // The TLS check before connecting is tested against real TLS servers in clusterCertificate.test.ts
-jest.mock("./clusterCertificate", () => ({ checkClusterCertificate: jest.fn(async () => undefined) }));
+// It gives the connection string the SDK connects with: the checked servers, without its own SRV lookup
+jest.mock("./clusterCertificate", () => ({ checkClusterCertificate: jest.fn(async (connection: { url: string }) => `${connection.url}:11207?enable_dns_srv=false`) }));
 jest.mock("../webViews/connectionScreen.webview", () => ({ getClusterConnectingFormView: () => "" }));
 jest.mock("./OverviewClusterUtils/ClusterOverviewGeneralTab", () => ({ getServices: () => ["kv", "n1ql"] }));
 
@@ -113,7 +114,7 @@ describe("adding an OAuth 2.0 (JWT) connection", () => {
             targetParameter: "audience",
             targetValue: "https://couchbase.example/api",
         }, "client-s3cret");
-        expect(mockedConnect).toHaveBeenCalledWith("couchbases://cb.example.com", expect.objectContaining({
+        expect(mockedConnect).toHaveBeenCalledWith("couchbases://cb.example.com:11207?enable_dns_srv=false", expect.objectContaining({
             authenticator: expect.objectContaining({ token: "access-1" }),
         }));
         expect(Object.keys(savedConnections())).toEqual([expectedId]);

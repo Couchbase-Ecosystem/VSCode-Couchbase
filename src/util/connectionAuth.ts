@@ -333,10 +333,17 @@ export const validateCaFile = (caPath?: string): string | undefined => {
     if (!fs.existsSync(caPath)) {
         return `CA certificate file not found: ${caPath}`;
     }
+    let content: Buffer;
     try {
-        new X509Certificate(fs.readFileSync(caPath));
+        content = fs.readFileSync(caPath);
+        new X509Certificate(content);
     } catch (err) {
         return `Could not read the CA certificate (PEM): ${err instanceof Error ? err.message : err}`;
+    }
+    // Node.js reads DER too, but the SDK and the tools take PEM only: the connection would fail later
+    if (!content.toString("latin1").includes("-----BEGIN CERTIFICATE-----")) {
+        return "CA certificate must be a PEM file (text starting with -----BEGIN CERTIFICATE-----). "
+            + "To convert a DER file: openssl x509 -inform der -in ca.der -out ca.pem";
     }
     return undefined;
 };
