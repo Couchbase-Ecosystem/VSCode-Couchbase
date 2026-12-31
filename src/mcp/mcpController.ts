@@ -73,6 +73,8 @@ export class MCPController {
   private getActiveConnection: () => IConnection | undefined;
   private mcpConnectionManager: MCPConnectionManager;
   private serverInfo?: MCPServerInfo;
+  // Bumped on each start, stop and connection change: a DNS lookup that finishes after a newer one is dropped
+  private lifecycle = 0;
   private didChangeEmitter = new vscode.EventEmitter<void>();
 
   constructor({ context, onActiveConnectionChanged, getActiveConnection }: MCPControllerConfig) {
@@ -252,16 +254,23 @@ export class MCPController {
       }
 
       logger.info('Starting Couchbase MCP server');
+      const generation = ++this.lifecycle;
 
       // The checked servers with enable_dns_srv=false, so the server's SDK doesn't look up DNS SRV records again
       let connectionString: string;
       try {
         connectionString = await getCheckedConnectionString(activeConnection.url, 'sdk');
       } catch (err) {
-        vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
+        if (generation === this.lifecycle) {
+          vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
+        }
         return;
       }
       const password = await this.getConnectionPassword(activeConnection);
+      // Stopped, or another connection chosen, meanwhile
+      if (generation !== this.lifecycle) {
+        return;
+      }
       this.serverInfo = {
         connectionUrl: activeConnection.url,
         connectionString,
@@ -297,6 +306,8 @@ export class MCPController {
   }
 
   public async stopServer(): Promise<void> {
+    // A start or connection change still looking up DNS must not bring the server back
+    this.lifecycle++;
     try {
       logger.info('Stopping Couchbase MCP server');
 
@@ -488,6 +499,7 @@ export class MCPController {
 
   private async onActiveConnectionChanged(): Promise<void> {
     try {
+      const generation = ++this.lifecycle;
       const activeConnection = this.getActiveConnection();
 
       logger.debug(`Active connection changed - connectionId: ${activeConnection?.connectionIdentifier}, serverStarted: ${!!this.serverInfo}`);
@@ -518,11 +530,18 @@ export class MCPController {
         try {
           connectionString = await getCheckedConnectionString(activeConnection.url, 'sdk');
         } catch (err) {
-          vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
-          await this.stopServer();
+          // Only for the latest change: an older lookup must not stop the server a newer one set up
+          if (generation === this.lifecycle) {
+            vscode.window.showErrorMessage(`Couchbase MCP server: ${err instanceof Error ? err.message : err}`);
+            await this.stopServer();
+          }
           return;
         }
         const password = await this.getConnectionPassword(activeConnection);
+        // Another connection was chosen, or the server stopped, during the lookup
+        if (generation !== this.lifecycle) {
+          return;
+        }
         this.serverInfo = {
           connectionUrl: activeConnection.url,
           connectionString,

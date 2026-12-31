@@ -114,4 +114,30 @@ describe("Couchbase Shell", () => {
         expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("OAuth 2.0 (JWT)"));
         expect(vscode.window.createTerminal).not.toHaveBeenCalled();
     });
+    it("drops a slow DNS lookup when another connection is chosen meanwhile", async () => {
+        let finishSlow: (value: string) => void = () => undefined;
+        mockCheckedConnectionString.mockImplementationOnce(() => new Promise<string>((resolve) => { finishSlow = resolve; }));
+        const slow = mockListeners.changed!({ ...passwordConnection, url: "couchbases://a.example.com", isSecure: true });
+        await new Promise((resolve) => setImmediate(resolve));
+        // B is chosen while A's lookup is still running
+        await mockListeners.changed!({ ...passwordConnection, url: "couchbases://b.example.com", isSecure: true, connectionIdentifier: "b" });
+        finishSlow("couchbases://a.example.com/checked-for-shell");
+        await slow;
+
+        expect(vscode.window.createTerminal).toHaveBeenCalledTimes(1);
+        expect(mockSentText).toHaveLength(1);
+        expect(mockSentText[0]).toContain("b.example.com");
+    });
+
+    it("opens nothing when the connection is removed during the lookup", async () => {
+        let finishSlow: (value: string) => void = () => undefined;
+        mockCheckedConnectionString.mockImplementationOnce(() => new Promise<string>((resolve) => { finishSlow = resolve; }));
+        const slow = mockListeners.changed!({ ...passwordConnection, url: "couchbases://a.example.com", isSecure: true });
+        await new Promise((resolve) => setImmediate(resolve));
+        require("./CBShell").CBShell.getInstance().dispose();
+        finishSlow("couchbases://a.example.com/checked-for-shell");
+        await slow;
+
+        expect(vscode.window.createTerminal).not.toHaveBeenCalled();
+    });
 });

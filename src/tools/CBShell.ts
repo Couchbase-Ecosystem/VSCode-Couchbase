@@ -13,10 +13,13 @@ export class CBShell {
     private terminal: vscode.Terminal | undefined;
     private readonly noticesShown = new Set<string>();
     private context: vscode.ExtensionContext | undefined;
+    // Bumped on each connection change and on dispose: a lookup that finishes after a newer change is dropped
+    private generation = 0;
 
     private constructor(context?: vscode.ExtensionContext) {
         // All Cbshell events are handled here
         ConnectionEvents.onConnectionChanged(async (connection) => {
+            const generation = ++this.generation;
             if (this.terminal) {
                 this.terminal.dispose();
                 this.terminal = undefined;
@@ -39,7 +42,7 @@ export class CBShell {
             }
             const secretService = SecretService.getInstance();
             const password = await secretService.get(`${Constants.extensionID}-${getConnectionId(connection)}`);
-            if (!password) {
+            if (!password || generation !== this.generation) {
                 return undefined;
             }
             // The checked servers, so cbsh doesn't look up DNS SRV records again (it still does for a single server)
@@ -47,7 +50,13 @@ export class CBShell {
             try {
                 connectionString = await getCheckedConnectionString(connection.url, "shell");
             } catch (err) {
-                vscode.window.showErrorMessage(`Couchbase Shell: ${err instanceof Error ? err.message : err}`);
+                if (generation === this.generation) {
+                    vscode.window.showErrorMessage(`Couchbase Shell: ${err instanceof Error ? err.message : err}`);
+                }
+                return undefined;
+            }
+            // Another connection was chosen, or this one removed, during the lookup: its own change opens its terminal
+            if (generation !== this.generation) {
                 return undefined;
             }
             this.terminal = vscode.window.createTerminal({ name: 'CBShell' });
@@ -79,6 +88,7 @@ export class CBShell {
     }
 
     public dispose() {
+        this.generation++;
         if (this.terminal) {
             this.terminal.dispose();
             this.terminal = undefined;
