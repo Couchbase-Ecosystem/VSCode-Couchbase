@@ -1,5 +1,11 @@
 # Change Log
 
+## [v3.4.0]
+- Security: verify the cluster's TLS certificate for password connections (the REST calls skipped this check) and stop turning off certificate checks for the whole Extension Host (reported externally)
+- Add an optional CA certificate to password connections, for clusters with a self-signed or private-CA certificate; it is also used by Data Import and Export, the migrations, the MCP server, Couchbase Shell and SDK Doctor
+- Couchbase Shell now connects over TLS for secure connections instead of turning TLS off
+- Show a clear error, not a timeout, when the cluster's certificate isn't trusted
+
 ## [v3.3.0]
 - Add OAuth 2.0 (JWT) login for Couchbase Server 8.5 and later: the extension gets an access token from your identity provider with the client credentials grant and renews it on the live connection
 - Test Connection for OAuth connections reports the token, the connection, and the user and roles the cluster maps the token to

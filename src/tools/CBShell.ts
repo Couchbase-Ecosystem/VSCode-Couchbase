@@ -4,7 +4,8 @@ import { SecretService } from '../util/secretService';
 import { Constants } from '../util/constants';
 import { getConnectionId } from '../util/connections';
 import { CBTools, Type } from '../util/DependencyDownloaderUtils/CBTool';
-import { passwordOnlyReason } from "../util/connectionAuth";
+import { getShellTlsArgs, passwordOnlyReason } from "../util/connectionAuth";
+import { getCheckedConnectionString } from "../util/apis/NSLookup";
 
 
 export class CBShell {
@@ -12,10 +13,13 @@ export class CBShell {
     private terminal: vscode.Terminal | undefined;
     private readonly noticesShown = new Set<string>();
     private context: vscode.ExtensionContext | undefined;
+    // Bumped on each connection change and on dispose: a lookup that finishes after a newer change is dropped
+    private generation = 0;
 
     private constructor(context?: vscode.ExtensionContext) {
         // All Cbshell events are handled here
         ConnectionEvents.onConnectionChanged(async (connection) => {
+            const generation = ++this.generation;
             if (this.terminal) {
                 this.terminal.dispose();
                 this.terminal = undefined;
@@ -38,7 +42,21 @@ export class CBShell {
             }
             const secretService = SecretService.getInstance();
             const password = await secretService.get(`${Constants.extensionID}-${getConnectionId(connection)}`);
-            if (!password) {
+            if (!password || generation !== this.generation) {
+                return undefined;
+            }
+            // The checked servers, so cbsh doesn't look up DNS SRV records again (it still does for a single server)
+            let connectionString: string;
+            try {
+                connectionString = await getCheckedConnectionString(connection.url, "shell");
+            } catch (err) {
+                if (generation === this.generation) {
+                    vscode.window.showErrorMessage(`Couchbase Shell: ${err instanceof Error ? err.message : err}`);
+                }
+                return undefined;
+            }
+            // Another connection was chosen, or this one removed, during the lookup: its own change opens its terminal
+            if (generation !== this.generation) {
                 return undefined;
             }
             this.terminal = vscode.window.createTerminal({ name: 'CBShell' });
@@ -49,12 +67,12 @@ export class CBShell {
             const cmd: string[] = [];
             cmd.push(CBTools.getTool(Type.SHELL).path);
             cmd.push("--connstr");
-            cmd.push(connection.url);
+            cmd.push(connectionString);
             cmd.push("-u");
             cmd.push(connection.username);
             cmd.push("-p");
             cmd.push(`$CB_PASSWORD`);
-            cmd.push("--disable-tls");
+            cmd.push(...getShellTlsArgs(connection));
             cmd.push("--disable-config-prompt");
             this.terminal.sendText(cmd.join(' '));
         });
@@ -70,6 +88,7 @@ export class CBShell {
     }
 
     public dispose() {
+        this.generation++;
         if (this.terminal) {
             this.terminal.dispose();
             this.terminal = undefined;

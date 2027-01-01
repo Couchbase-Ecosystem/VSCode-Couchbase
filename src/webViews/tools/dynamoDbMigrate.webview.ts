@@ -322,11 +322,6 @@ export const dynamoDBMigrateWebView = async (buckets: string[], awsProfiles: Set
                     default.</span>
             </div>
             <div class="checkbox-container tooltip">
-                <input type="checkbox" id="sslNoVerify" name="sslNoVerify">
-                <label for="sslNoVerify">SSL No Verify</label>
-                <span class="tooltiptext">Disables SSL</span>
-            </div>
-            <div class="checkbox-container tooltip">
                 <input type="checkbox" id="verbose" name="verbose">
                 <label for="verbose">Enable Verbose Mode</label>
                 <span class="tooltiptext">Enables verbose mode for detailed logging information during the migration
@@ -592,8 +587,6 @@ function submitForm(event) {
     // Consolidate the data into an object
     const verboseDebugCheckbox = document.getElementById("verbose");
     const debug = verboseDebugCheckbox.checked;
-    const sslNoVerifyCheckbox = document.getElementById("sslNoVerify");
-    const sslNoVerify = sslNoVerifyCheckbox.checked;
     const formData = {
         useAwsProfile,
         awsProfile,
@@ -605,7 +598,6 @@ function submitForm(event) {
         cbBucket,
         indexes,
         debug,
-        sslNoVerify,
     };
     vscode.postMessage({
         command: "vscode-couchbase.tools.dynamodbMigrate.Migrate",

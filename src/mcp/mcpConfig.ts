@@ -167,7 +167,8 @@ export function resolveLogDirectory(
  * OAuth variables are intentionally not emitted: the extension only ever runs
  * the server over stdio as a child process using the credentials of the active
  * connection. Certificate connections pass their client certificate (mTLS)
- * instead of a username and password.
+ * instead of a username and password. A password connection's CA, if any, is
+ * passed as CB_CA_CERT_PATH so the server verifies the cluster against it.
  */
 export type MCPClientCertificate = {
   certificatePath: string;
@@ -180,10 +181,12 @@ export function buildMCPEnvironment(params: {
   username: string;
   password: string;
   certificate?: MCPClientCertificate;
+  // CA that verifies the cluster for a password connection
+  caPath?: string;
   config: Partial<CouchbaseMCPConfig>;
   defaultLogFilePath: string;
 }): Record<string, string> {
-  const { connectionString, username, password, certificate, config, defaultLogFilePath } = params;
+  const { connectionString, username, password, certificate, caPath, config, defaultLogFilePath } = params;
 
   const readOnlyMode = config.readOnlyMode ?? true;
   // In read-only mode the server never loads write tools, so disabling them
@@ -205,6 +208,7 @@ export function buildMCPEnvironment(params: {
         CB_CONNECTION_STRING: connectionString,
         CB_USERNAME: username,
         CB_PASSWORD: password,
+        ...(caPath ? { CB_CA_CERT_PATH: caPath } : {}),
         CB_MCP_READ_ONLY_MODE: String(readOnlyMode),
       };
 

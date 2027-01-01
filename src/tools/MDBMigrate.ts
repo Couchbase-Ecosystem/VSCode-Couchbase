@@ -3,7 +3,8 @@ import { getActiveConnection, getConnectionId } from "../util/connections";
 import { Constants } from "../util/constants";
 import * as vscode from "vscode";
 import { SecretService } from "../util/secretService";
-import { getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
+import { getCliCaArgs, getCliCertificateArgs, isCertificateAuth, passwordOnlyReason } from "../util/connectionAuth";
+import { getCheckedConnectionString } from "../util/apis/NSLookup";
 
 export class MDBToCB {
     static async export(
@@ -24,6 +25,14 @@ export class MDBToCB {
             return;
         }
 
+        // The checked servers, so cbmigrate doesn't look up DNS SRV records again
+        let clusterUrl: string;
+        try {
+            clusterUrl = await getCheckedConnectionString(connection.url, "go");
+        } catch (err) {
+            vscode.window.showErrorMessage(`MongoDB migration: ${err instanceof Error ? err.message : err}`);
+            return;
+        }
         const useCertificate = isCertificateAuth(connection);
         let password: string | undefined;
         if (!useCertificate) {
@@ -47,18 +56,20 @@ export class MDBToCB {
                 cmd.push("--mongodb-collection");
                 cmd.push(collection);
                 cmd.push("--cb-cluster");
-                cmd.push(connection.url);
+                cmd.push(clusterUrl);
                 if (indexes) {
                     cmd.push("--copy-indexes");
                 }
                 if (useCertificate) {
-                    cmd.push(...getCliCertificateArgs(connection, { certificate: "--cb-client-cert", key: "--cb-client-key", ca: "--cb-cacert" }));
+                    cmd.push(...getCliCertificateArgs(connection, { certificate: "--cb-client-cert", key: "--cb-client-key" }));
                 } else {
                     cmd.push("--cb-username");
                     cmd.push(connection.username);
                     cmd.push("--cb-password");
                     cmd.push("'" + password + "'");
                 }
+                // cbmigrate verifies the cluster's certificate: against the connection's CA, else the system's CAs and Capella's
+                cmd.push(...getCliCaArgs(connection, "--cb-cacert"));
                 cmd.push("--cb-bucket");
                 cmd.push(cbBucket);
                 cmd.push("--cb-scope");

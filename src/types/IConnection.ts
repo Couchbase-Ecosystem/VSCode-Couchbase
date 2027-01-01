@@ -31,7 +31,8 @@ export interface IConnection {
   // PEM files, used when authType is "certificate"
   readonly certificatePath?: string;
   readonly keyPath?: string;
-  // Optional CA to trust the cluster's TLS certificate (PEM), for certificate and OAuth 2.0 (JWT) connections
+  // Optional CA to trust the cluster's TLS certificate (PEM), for any secure connection.
+  // Without one, the cluster's certificate must be signed by a CA the system, Node.js or Capella trusts
   readonly caPath?: string;
   // Used when authType is "jwt"; the client secret is kept in the secret store like a password
   readonly oauth?: OAuthSettings;

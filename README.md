@@ -19,6 +19,11 @@ To connect to a Couchbase Cluster, follow these steps:
 
 ![Add Connection to Cluster](https://raw.githubusercontent.com/Couchbase-Ecosystem/VSCode-Couchbase/refs/heads/main/gifs/AddConnection.gif)
 
+#### Secure connections and the cluster's certificate
+With **Use Secure Connection**, the extension verifies the cluster's TLS certificate before it sends your password, as do Data Import and Export, the migrations, Couchbase Shell, the MCP server and SDK Doctor. Capella clusters and clusters with a publicly trusted certificate need nothing more.
+
+If the cluster uses a self-signed certificate (Couchbase Server's default) or one from a private CA, set **CA certificate** to the PEM file of the CA that signed it. You can download it from the Couchbase Web Console under **Security > Certificates > Trusted Root Certificates**. Without it, the connection fails with an error that says the certificate is not trusted. For a saved connection, choose **Choose CA Certificate...** in that error, or add the connection again with the same user and server and a CA certificate, then choose **Update and Connect**.
+
 #### Connect with OAuth 2.0 (JWT)
 Couchbase Server 8.5 and later can accept JSON Web Tokens (JWTs) from an identity provider instead of a password. To use one, select **OAuth 2.0 (JWT)** under **Authentication** and enter:
 - **Token endpoint**: the identity provider's HTTPS token endpoint (`token_endpoint` in its OpenID Connect discovery document; for Auth0, `https://<tenant-domain>/oauth/token`).

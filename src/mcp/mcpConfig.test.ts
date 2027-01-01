@@ -39,4 +39,14 @@ describe("buildMCPEnvironment", () => {
         const env = buildMCPEnvironment({ ...base, certificate: { certificatePath: "/c.pem", keyPath: "/k.pem" } });
         expect(env.CB_CA_CERT_PATH).toBeUndefined();
     });
+
+    it("passes a password connection's CA so the server verifies the cluster against it", () => {
+        const env = buildMCPEnvironment({ ...base, caPath: "/certs/cluster-ca.pem" });
+        expect(env.CB_USERNAME).toBeDefined();
+        expect(env.CB_CA_CERT_PATH).toBe("/certs/cluster-ca.pem");
+    });
+
+    it("sets no CA for a password connection without one", () => {
+        expect(buildMCPEnvironment({ ...base }).CB_CA_CERT_PATH).toBeUndefined();
+    });
 });
